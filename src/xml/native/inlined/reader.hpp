@@ -17,6 +17,7 @@
 #include "../../../ranged.h"
 #include "../../../stream/step_result.hpp"
 #include "../../../xml_iterator_state.h"
+#include "../../concepts/xml_source.hpp"
 #include "../../event.hpp"
 
 #include <array>
@@ -114,23 +115,43 @@ inline bool is_blank_text(std::string_view s) noexcept
 } // namespace detail
 
 /**
- * @brief Deterministic native forward-only XML reader.
+ * @brief Deterministic native forward-only XML cursor.
  *
- * Single-pass, header-only, no hidden allocation. The lifetime of any
- * `std::string_view` returned by this reader is bound to the input payload
- * passed to the constructor.
+ * Single-pass, header-only, no hidden allocation. This is the primary
+ * stateful XML event emitter and the streaming XML API. The lifetime of
+ * any `std::string_view` returned by this cursor is bound to the input
+ * payload passed to the constructor.
  *
+ * @tparam Source A source type satisfying
+ *         `df0::xml::concepts::xml_source`. String-like sources use
+ *         zero-copy views; stream sources are accepted at the concept
+ *         boundary but their incremental read path is pending.
  * @tparam safety_level Safety policy used by returned strong types.
  * @tparam policy Strict or lenient malformed-input behaviour.
+ * @tparam max_attribute_size Bounded attribute buffer for future
+ *         stream-source support (see `[API-STREAM-CURSOR_NAMING]` and
+ *         the component documentation). Not yet used by the string-like
+ *         fast path.
+ *
+ * @note Range views (`children`, `descendants`, `nodes`, `attributes`)
+ *       are in-memory adapters valid only for contiguous, synchronous
+ *       XML sources. The primary API is `next(receiver)`.
  */
 template<
+	concepts::xml_source Source = std::string_view,
 	safety_policy safety_level = default_safety_level,
 	reader_policy policy = reader_policy::strict,
-	typename Source = std::string_view>
-class reader
+	std::size_t max_attribute_size = 256>
+class cursor
 {
+	static_assert(std::convertible_to<const Source&, std::string_view>,
+		"df0::xml::cursor: streaming source support is pending; "
+		"only string-like sources convertible to std::string_view are supported");
+	static_assert(max_attribute_size > 0,
+		"df0::xml::cursor: max_attribute_size must be positive");
+
 public:
-	explicit reader(Source xml, reader_blanks blanks_option = reader_blanks::keep)
+	explicit cursor(Source xml, reader_blanks blanks_option = reader_blanks::keep)
 		: m_source(std::move(xml)),
 		  m_xml(std::string_view{m_source}),
 		  m_ignore_blanks(blanks_option == reader_blanks::ignore)
@@ -265,9 +286,9 @@ private:
 	void store_event(Event&& event);
 };
 
-template<safety_policy safety_level, reader_policy policy, typename Source>
+template<concepts::xml_source Source, safety_policy safety_level, reader_policy policy, std::size_t max_attribute_size>
 template<typename Receiver>
-df0::stream::step_result reader<safety_level, policy, Source>::next_impl(Receiver&& receiver)
+df0::stream::step_result cursor<Source, safety_level, policy, max_attribute_size>::next_impl(Receiver&& receiver)
 {
 	if (m_pending_end)
 	{
@@ -546,9 +567,9 @@ df0::stream::step_result reader<safety_level, policy, Source>::next_impl(Receive
 	return df0::stream::step_result::done;
 }
 
-template<safety_policy safety_level, reader_policy policy, typename Source>
+template<concepts::xml_source Source, safety_policy safety_level, reader_policy policy, std::size_t max_attribute_size>
 template<typename Receiver>
-df0::stream::step_result reader<safety_level, policy, Source>::next(Receiver&& receiver)
+df0::stream::step_result cursor<Source, safety_level, policy, max_attribute_size>::next(Receiver&& receiver)
 {
 	if (m_at_end && !m_pending_end)
 		return df0::stream::step_result::done;
@@ -565,9 +586,9 @@ df0::stream::step_result reader<safety_level, policy, Source>::next(Receiver&& r
 	}
 }
 
-template<safety_policy safety_level, reader_policy policy, typename Source>
+template<concepts::xml_source Source, safety_policy safety_level, reader_policy policy, std::size_t max_attribute_size>
 template<typename Event>
-void reader<safety_level, policy, Source>::store_event(Event&& event)
+void cursor<Source, safety_level, policy, max_attribute_size>::store_event(Event&& event)
 {
 	using T = std::decay_t<Event>;
 	if constexpr (std::is_same_v<T, xml::begin_element>)
@@ -644,8 +665,8 @@ void reader<safety_level, policy, Source>::store_event(Event&& event)
 	}
 }
 
-template<safety_policy safety_level, reader_policy policy, typename Source>
-bool reader<safety_level, policy, Source>::read_next()
+template<concepts::xml_source Source, safety_policy safety_level, reader_policy policy, std::size_t max_attribute_size>
+bool cursor<Source, safety_level, policy, max_attribute_size>::read_next()
 {
 	auto rc = next([this](auto&& event) { store_event(std::forward<decltype(event)>(event)); });
 	if (rc == df0::stream::step_result::error)
@@ -660,6 +681,19 @@ bool reader<safety_level, policy, Source>::read_next()
 	}
 	return rc == df0::stream::step_result::progress;
 }
+
+/**
+ * @brief Compatibility alias for the string-view XML cursor.
+ *
+ * `reader<safety_level, policy>` resolves to
+ * `cursor<std::string_view, safety_level, policy>` so in-memory XML
+ * callers keep the familiar API while the primary primitive is the
+ * source-generic `cursor`. `reader` is not the long-term primitive.
+ */
+template<
+	safety_policy safety_level = default_safety_level,
+	reader_policy policy = reader_policy::strict>
+using reader = cursor<std::string_view, safety_level, policy>;
 
 } // namespace native::inlined
 
