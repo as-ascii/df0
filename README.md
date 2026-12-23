@@ -572,35 +572,61 @@ std::filesystem::path("1.pst") | content_type::detector{} | mail_parser{} | offi
 Parse XML using modern C++20 API:
 
 ```cpp
-xml::reader reader(xml_data); // You can use xml::reader<relaxed> instead for maximum speed (skips safety checks)
+    // Initialize the XML reader
+    xml::reader reader(xml_data); // You can use xml::reader<relaxed> instead for maximum speed (skips safety checks)
 
-// Filter nodes using C++20 views
-auto products = xml::children(xml::root_element(reader)) 
-              | std::views::filter([](auto n) { return n.name() == "product"; });
+    // Filter nodes using C++20 views
+    auto products = xml::children(xml::root_element(reader))
+                  | std::views::filter([](auto n) { return n.name() == "product"; });
 
-for (auto product_node : products)
-{
-    // Iterate over attributes
-    for (auto attr : xml::attributes(product_node))
+    for (auto product_node : products)
     {
-        if (attr.name() == "id")
+        // Iterate over attributes
+        for (auto attr : xml::attributes(product_node))
         {
-             non_negative<int> id = convert::to<int>(attr);
+            if (attr.name() == "id")
+            {
+                non_negative<int> id = convert::to<int>(attr);
+            }
         }
+
+        // Retrieve attributes with automatic type conversion
+        non_negative<int> id = *xml::attribute_value<int>(product_node, "id");
+        // attribute_value() returns checked<std::optional<T>>. Dereferencing (*) throws if the attribute is missing (preventing undefined behavior), unless xml::reader<relaxed> is used
+        auto children = xml::children(product_node);
+        auto category = xml::attribute_value(product_node, "category").value_or("General");
+        if (id == 102) enforce(category == "books", "category"_v = category);
+
+        // Helper: collect text content by iterating descendant text nodes.
+        auto collect_text = [](const xml::node_ref<>& node) {
+            std::string result;
+            for (auto c : xml::descendants(node))
+            {
+                if (c.type() == xml::node_type::text || c.type() == xml::node_type::cdata)
+                    result.append(c.content());
+            }
+            return result;
+        };
+
+        // Find node using range algorithm
+        // Note: Dereferencing the iterator throws if the element is not found (in strict mode)
+        auto name_node = std::ranges::find_if(children, [](auto n) { return n.name() == "name"; });
+        auto name = collect_text(*name_node);
+        if (id == 101) enforce(name == "Smartphone", "name"_v = name);
+        else if (id == 102) enforce(name == "C++ Programming", "name"_v = name);
+
+        // Find node using range algorithm
+        auto price_node = std::ranges::find_if(children, [](auto n) { return n.name() == "price"; });
+
+        // Convert node text content to double
+        double price = convert::to<double>(collect_text(*price_node));
+        auto currency = xml::attribute_value(*price_node, "currency").value_or("USD");
+        enforce(currency == "USD", "currency"_v = currency);
+
+        if (id == 101) enforce(price > 699 && price < 700, "price");
+        products_found++;
     }
-
-    // Retrieve attributes with automatic type conversion
-    non_negative<int> id = *xml::attribute_value<int>(product_node, "id");
-    // attribute_value() returns checked<std::optional<T>>. Dereferencing (*) throws if the attribute is missing (preventing undefined behavior), unless xml::reader<relaxed> is used
-    auto children = xml::children(product_node);
-    ...
-    // Find node using range algorithm
-    auto price_node = std::ranges::find_if(children, [](auto n) { return n.name() == "price"; });
-
-    // Convert node content to double
-    double price = convert::to<double>(*price_node);
-    ...
-}
+    enforce(products_found == 2);
 ```
 [Full example](https://docs.df0.io/en/latest/xml_parsing_example_8cpp-example.html)
 
