@@ -15,9 +15,11 @@
 #include "../../../make_error.h"
 #include "../../../non_negative.h"
 #include "../../../ranged.h"
-#include "../../iterator_state.h"
+#include "../../../xml_iterator_state.h"
 
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <string_view>
 
 namespace df0::xml
@@ -202,6 +204,13 @@ private:
 
 	bool m_at_end = false;
 
+	struct open_name
+	{
+		std::uint32_t offset = 0;
+		std::uint32_t length = 0;
+	};
+	std::array<open_name, xml_max_depth> m_open_names{};
+
 	iterator_state m_state;
 
 	void skip_ws()
@@ -263,12 +272,13 @@ private:
 		return true;
 	}
 
-	void malformed() const
+	void malformed()
 	{
 		if constexpr (policy == reader_policy::strict)
 		{
 			throw DF0_MAKE_ERROR("Malformed XML", errors::uninterpretable_data{});
 		}
+		m_at_end = true;
 	}
 };
 
@@ -296,6 +306,9 @@ bool reader<safety_level, policy>::read_next()
 	for (;;)
 	{
 		skip_ws();
+
+		if (m_at_end)
+			break;
 
 		if (m_pos >= m_xml.size())
 			break;
@@ -415,6 +428,17 @@ bool reader<safety_level, policy>::read_next()
 					continue;
 				}
 
+				if constexpr (policy == reader_policy::strict)
+				{
+					const auto& expected = m_open_names[m_depth];
+					const std::string_view expected_name = m_xml.substr(expected.offset, expected.length);
+					if (expected_name != tag_name)
+					{
+						throw DF0_MAKE_ERROR("Mismatched closing tag",
+						                     errors::uninterpretable_data{});
+					}
+				}
+
 				std::string_view local_name;
 				split_name(tag_name, local_name);
 				m_type = node_type::end_element;
@@ -428,6 +452,7 @@ bool reader<safety_level, policy>::read_next()
 
 			// Opening tag
 			std::size_t pos = m_pos + 1;
+			const std::size_t name_start_in_xml = pos;
 			std::string_view full_name;
 			if (!parse_name_into(pos, full_name))
 			{
@@ -440,10 +465,24 @@ bool reader<safety_level, policy>::read_next()
 			std::size_t true_end = m_xml.size();
 			bool self_closing = false;
 			bool found = false;
+			char quote = 0;
 
 			while (pos < m_xml.size())
 			{
 				const char c = m_xml[pos];
+				if (quote != 0)
+				{
+					if (c == quote)
+						quote = 0;
+					pos++;
+					continue;
+				}
+				if (c == '"' || c == '\'')
+				{
+					quote = c;
+					pos++;
+					continue;
+				}
 				if (c == '>')
 				{
 					attr_end = pos;
@@ -482,6 +521,9 @@ bool reader<safety_level, policy>::read_next()
 
 			m_pos = true_end;
 			m_depth++;
+
+			m_open_names[m_depth].offset = static_cast<std::uint32_t>(name_start_in_xml);
+			m_open_names[m_depth].length = static_cast<std::uint32_t>(full_name.size());
 
 			std::string_view local_name;
 			split_name(full_name, local_name);
@@ -523,7 +565,7 @@ bool reader<safety_level, policy>::read_next()
 	}
 
 	// End of input
-	if (m_depth >= 0)
+	if (!m_at_end && m_depth >= 0)
 	{
 		if constexpr (policy == reader_policy::lenient)
 		{
