@@ -11,8 +11,6 @@
 #define DF0_XML_ATTRIBUTE_REF_H
 
 #include "safety_policy.h"
-#include "xml/reader.h"
-#include <functional>
 #include <string_view>
 #include <optional>
 #include "convert_base.h"
@@ -20,8 +18,88 @@
 namespace df0::xml
 {
 
+namespace detail
+{
+
+inline bool is_attr_ws(char c) noexcept
+{
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+inline bool is_attr_name_start(char c) noexcept
+{
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+
+inline bool is_attr_name_char(char c) noexcept
+{
+	return is_attr_name_start(c) || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == ':';
+}
+
 /**
- * @brief A reference to an XML attribute.
+ * @brief Parses one XML attribute from a raw attribute range.
+ *
+ * @note This function is a pure value parser. It does not touch any cursor
+ *       state, which keeps attribute iteration independent from element
+ *       traversal as required by `[API-STREAM-MODEL_CONSISTENCY]`.
+ *
+ * @param raw  The raw attribute slice between an element's name and `>`.
+ * @param pos  In/out cursor position within `raw`.
+ * @param name Receives the parsed attribute name.
+ * @param value Receives the parsed attribute value.
+ * @return true if one attribute was parsed, false at end of range.
+ */
+inline bool parse_attribute_at(
+	std::string_view raw,
+	std::size_t& pos,
+	std::string_view& name,
+	std::string_view& value) noexcept
+{
+	while (pos < raw.size() && is_attr_ws(raw[pos]))
+		pos++;
+	if (pos >= raw.size())
+		return false;
+
+	const std::size_t name_start = pos;
+	if (!is_attr_name_start(raw[pos]))
+		return false;
+	pos++;
+	while (pos < raw.size() && is_attr_name_char(raw[pos]))
+		pos++;
+	name = raw.substr(name_start, pos - name_start);
+
+	while (pos < raw.size() && is_attr_ws(raw[pos]))
+		pos++;
+	if (pos >= raw.size() || raw[pos] != '=')
+		return false;
+	pos++;
+	while (pos < raw.size() && is_attr_ws(raw[pos]))
+		pos++;
+	if (pos >= raw.size())
+		return false;
+
+	const char q = raw[pos];
+	if (q != '"' && q != '\'')
+		return false;
+	pos++;
+
+	const std::size_t val_start = pos;
+	while (pos < raw.size() && raw[pos] != q)
+		pos++;
+	if (pos >= raw.size())
+		return false;
+	value = raw.substr(val_start, pos - val_start);
+	pos++;
+	return true;
+}
+
+} // namespace detail
+
+/**
+ * @brief A non-owning value reference to an XML attribute.
+ *
+ * @note Both `name()` and `value()` are views into the underlying source
+ *       payload.
  * @tparam safety_level The safety policy.
  * @sa attributes_view
  * @sa @ref xml_parsing_example.cpp "XML parsing example"
@@ -30,18 +108,24 @@ template <safety_policy safety_level = default_safety_level>
 class attribute_ref
 {
  public:
+  attribute_ref() = default;
+
   /**
-   * @brief Constructs a reference from a reader positioned at an attribute.
-   * @param reader The XML reader.
+   * @brief Constructs a value reference from parsed name and value views.
+   * @param name  The attribute name.
+   * @param value The attribute value.
    */
-  explicit attribute_ref(const reader<safety_level>& reader) : m_reader(reader) {}
+  attribute_ref(std::string_view name, std::string_view value) noexcept
+      : m_name(name), m_value(value) {}
+
   /// Returns the name of the attribute.
-  std::string_view name() const { return m_reader.get().name(); }
+  std::string_view name() const noexcept { return m_name; }
   /// Returns the value of the attribute.
-  std::string_view value() const { return m_reader.get().content(); }
+  std::string_view value() const noexcept { return m_value; }
 
  private:
-    std::reference_wrapper<const reader<safety_level>> m_reader;
+  std::string_view m_name;
+  std::string_view m_value;
 };
 
 /**

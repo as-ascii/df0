@@ -53,6 +53,8 @@ public:
     std::string_view full_name() const { return m_reader->full_name(); }
     /// Returns the content of the node (text content for text nodes).
     std::string_view content() const { return m_reader->content(); }
+    /// Returns the raw attribute text of the current element (empty for non-elements).
+    std::string_view raw_attributes() const { return m_reader->raw_attributes(); }
     /// Returns the depth of the node in the XML tree.
     non_negative<int, safety_level> depth() const { return m_reader->depth(); }
     /// Returns the type of the node.

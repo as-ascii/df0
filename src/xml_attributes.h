@@ -17,8 +17,10 @@
 #include "checked.h"
 #include "convert_base.h"
 #include <algorithm>
+#include <cstddef>
 #include <optional>
 #include <ranges>
+#include <string_view>
 
 /**
  * @brief XML processing utilities.
@@ -27,10 +29,14 @@ namespace df0::xml
 {
 
 /**
- * @brief A view over the attributes of an XML node.
+ * @brief A view over the raw attribute text of an XML element.
+ *
+ * @note This view parses its own attribute range independently of any
+ *       element cursor. It holds only value views into the source payload,
+ *       so it does not share or mutate traversal state with the parent
+ *       XML cursor as required by `[API-STREAM-MODEL-CONSISTENCY]`.
  *
  * @tparam safety_level The safety policy to use.
- * @warning This class relies on a single-pass XML reader. Advancing the reader invalidates this view and any iterators derived from it.
  * @sa xml::reader
  * @sa @ref xml_parsing_example.cpp "XML parsing example"
  */
@@ -39,38 +45,29 @@ class attributes_view : public std::ranges::view_base
 {
 public:
     class iterator;
-    iterator begin() const { return iterator{m_reader}; }
-    /**
-     * @brief Destructor.
-     * Moves the reader back to the element containing the attributes to ensure consistent state for further parsing.
-     */
-    ~attributes_view() noexcept(noexcept(m_reader.get().move_to_element()))
-    {
-        m_reader.get().move_to_element();
-    }
+    iterator begin() const { return iterator{m_raw}; }
     sentinel end() const { return {}; }
 
     /**
-     * @brief Constructs a view from a reader.
-     * @param reader The XML reader positioned at the element.
+     * @brief Constructs a view from raw attribute text.
+     * @param raw The raw attribute slice (may be empty).
      */
-    explicit attributes_view(reader<safety_level>& reader) : m_reader(reader) {}
+    explicit attributes_view(std::string_view raw) : m_raw(raw) {}
 private:
-    std::reference_wrapper<reader<safety_level>> m_reader;
+    std::string_view m_raw;
 };
 
 /**
  * @brief A factory function to create an attributes_view with a specified safety policy.
  * @param node The XML node whose attributes will be viewed.
  * @tparam safety_level The safety policy to use.
- * @warning This function relies on a single-pass XML reader.
- * @return An attributes_view for the given node.
+ * @return An attributes_view over the node's raw attribute range.
  * @sa @ref xml_parsing_example.cpp "XML parsing example"
  */
 template<safety_policy safety_level>
 attributes_view<safety_level> attributes(const node_ref<safety_level>& node)
 {
-    return attributes_view<safety_level>{*node.reader_pointer()};
+    return attributes_view<safety_level>{node.raw_attributes()};
 }
 
 /**
@@ -136,8 +133,13 @@ public:
     }
 
     iterator& operator++() {
-        if (m_attribute.has_value() && !m_reader.get().move_to_next_attribute()) {
-            m_attribute.reset();
+        if (m_attribute.has_value()) {
+            std::string_view name;
+            std::string_view value;
+            if (detail::parse_attribute_at(m_raw, m_pos, name, value))
+                m_attribute.emplace(name, value);
+            else
+                m_attribute.reset();
         }
         return *this;
     }
@@ -148,13 +150,15 @@ public:
 
 private:
     friend class attributes_view<safety_level>;
-    explicit iterator(std::reference_wrapper<reader<safety_level>> reader)
-        : m_reader(reader) {
-        if (m_reader.get().move_to_first_attribute()) {
-            m_attribute.emplace(m_reader.get());
+    explicit iterator(std::string_view raw) : m_raw(raw) {
+        std::string_view name;
+        std::string_view value;
+        if (detail::parse_attribute_at(m_raw, m_pos, name, value)) {
+            m_attribute.emplace(name, value);
         }
     }
-    std::reference_wrapper<reader<safety_level>> m_reader;
+    std::string_view m_raw;
+    std::size_t m_pos = 0;
     checked<std::optional<value_type>, safety_level> m_attribute; // The presence of a value indicates a valid iterator.
 };
 

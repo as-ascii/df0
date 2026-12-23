@@ -15,12 +15,17 @@
 #include "../../../make_error.h"
 #include "../../../non_negative.h"
 #include "../../../ranged.h"
+#include "../../../stream/step_result.hpp"
 #include "../../../xml_iterator_state.h"
+#include "../../event.hpp"
 
 #include <array>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <string_view>
+#include <type_traits>
 
 namespace df0::xml
 {
@@ -120,18 +125,41 @@ inline bool is_blank_text(std::string_view s) noexcept
  */
 template<
 	safety_policy safety_level = default_safety_level,
-	reader_policy policy = reader_policy::strict>
+	reader_policy policy = reader_policy::strict,
+	typename Source = std::string_view>
 class reader
 {
 public:
-	explicit reader(std::string_view xml, reader_blanks blanks_option = reader_blanks::keep)
-		: m_xml(xml), m_ignore_blanks(blanks_option == reader_blanks::ignore)
+	explicit reader(Source xml, reader_blanks blanks_option = reader_blanks::keep)
+		: m_source(std::move(xml)),
+		  m_xml(std::string_view{m_source}),
+		  m_ignore_blanks(blanks_option == reader_blanks::ignore)
 	{
 	}
 
 	/**
+	 * @brief Advances the reader to the next event using the pull-driven cursor model.
+	 *
+	 * The receiver is a statically polymorphic callable invoked with one of the
+	 * XML event types declared in `df0::xml`. If the receiver is invoked,
+	 * `step_result::progress` is returned. Otherwise the reader either needs more
+	 * input, is done, or encountered a structural error.
+	 *
+	 * @tparam Receiver Callable accepting an XML event by const reference.
+	 * @param receiver Event sink callable.
+	 * @return step_result describing the outcome.
+	 */
+	template<typename Receiver>
+	df0::stream::step_result next(Receiver&& receiver);
+
+	/**
 	 * @brief Advances to the next node.
+	 *
+	 * Compatibility adapter implemented over `next()`. Populates the cached
+	 * current-node state used by the range views.
+	 *
 	 * @return true if a node was produced, false at end of input.
+	 * @throws df0::error on strict-mode malformed input.
 	 */
 	bool read_next();
 
@@ -141,19 +169,8 @@ public:
 	std::string_view name() const noexcept { return m_name; }
 	/// @brief Fully qualified name of the current node including prefix.
 	std::string_view full_name() const noexcept { return m_full_name; }
-
-	/**
-	 * @brief Positions the reader on the first attribute of the current element.
-	 * @return true if an attribute was found.
-	 */
-	bool move_to_first_attribute();
-	/**
-	 * @brief Positions the reader on the next attribute of the current element.
-	 * @return true if an attribute was found.
-	 */
-	bool move_to_next_attribute();
-	/// @brief Restores the reader to the current element.
-	void move_to_element();
+	/// @brief Raw attribute text of the current element (empty for non-elements).
+	std::string_view raw_attributes() const noexcept { return m_attributes_raw; }
 
 	/// @brief Returns the depth of the current node.
 	/// @note Valid only after a successful `read_next()`.
@@ -177,6 +194,7 @@ public:
 	const iterator_state& state() const noexcept { return m_state; }
 
 private:
+	Source m_source;
 	std::string_view m_xml;
 	std::size_t m_pos = 0;
 	bool m_ignore_blanks = false;
@@ -186,17 +204,11 @@ private:
 	std::string_view m_content;
 	std::string_view m_name;
 	std::string_view m_full_name;
+	std::string_view m_attributes_raw;
 
 	int m_depth = -1;
 
-	std::size_t m_attr_start = 0;
-	std::size_t m_attr_end = 0;
-	std::size_t m_attr_pos = 0;
-	bool m_in_attributes = false;
-
-	std::string_view m_saved_element_name;
-	std::string_view m_saved_element_full_name;
-	std::string_view m_saved_element_content;
+	std::exception_ptr m_parse_exception;
 
 	bool m_pending_end = false;
 	std::string_view m_pending_end_name;
@@ -237,41 +249,6 @@ private:
 		local = (c == std::string_view::npos) ? full : full.substr(c + 1);
 	}
 
-	bool parse_attribute_at(std::size_t& pos, std::size_t end,
-	                        std::string_view& attr_name,
-	                        std::string_view& attr_value) const noexcept
-	{
-		while (pos < end && detail::is_xml_ws(m_xml[pos]))
-			pos++;
-		if (pos >= end)
-			return false;
-		std::string_view n;
-		if (!parse_name_into(pos, n))
-			return false;
-		while (pos < end && detail::is_xml_ws(m_xml[pos]))
-			pos++;
-		if (pos >= end || m_xml[pos] != '=')
-			return false;
-		pos++;
-		while (pos < end && detail::is_xml_ws(m_xml[pos]))
-			pos++;
-		if (pos >= end)
-			return false;
-		const char q = m_xml[pos];
-		if (q != '"' && q != '\'')
-			return false;
-		pos++;
-		const std::size_t vstart = pos;
-		while (pos < end && m_xml[pos] != q)
-			pos++;
-		if (pos >= end)
-			return false;
-		attr_value = m_xml.substr(vstart, pos - vstart);
-		pos++;
-		attr_name = n;
-		return true;
-	}
-
 	void malformed()
 	{
 		if constexpr (policy == reader_policy::strict)
@@ -280,35 +257,36 @@ private:
 		}
 		m_at_end = true;
 	}
+
+	template<typename Receiver>
+	df0::stream::step_result next_impl(Receiver&& receiver);
+
+	template<typename Event>
+	void store_event(Event&& event);
 };
 
-template<safety_policy safety_level, reader_policy policy>
-bool reader<safety_level, policy>::read_next()
+template<safety_policy safety_level, reader_policy policy, typename Source>
+template<typename Receiver>
+df0::stream::step_result reader<safety_level, policy, Source>::next_impl(Receiver&& receiver)
 {
-	if (m_in_attributes)
-		move_to_element();
-
 	if (m_pending_end)
 	{
-		m_type = node_type::end_element;
-		m_node_depth = m_depth;
-		m_content = {};
-		m_name = m_pending_end_name;
-		m_full_name = m_pending_end_full_name;
-		m_pending_end = false;
+		const int d = m_depth;
 		m_depth--;
-		return true;
+		m_pending_end = false;
+		receiver(xml::end_element{m_pending_end_name, m_pending_end_full_name, d});
+		return df0::stream::step_result::progress;
 	}
 
 	if (m_at_end)
-		return false;
+		return df0::stream::step_result::done;
 
 	for (;;)
 	{
-		skip_ws();
-
 		if (m_at_end)
 			break;
+
+		skip_ws();
 
 		if (m_pos >= m_xml.size())
 			break;
@@ -335,12 +313,8 @@ bool reader<safety_level, policy>::read_next()
 						continue;
 					}
 					m_pos = cend + 3;
-					m_type = node_type::comment;
-					m_content = m_xml.substr(cstart, cend - cstart);
-					m_name = {};
-					m_full_name = {};
-					m_node_depth = m_depth + 1;
-					return true;
+					receiver(xml::comment{m_xml.substr(cstart, cend - cstart), m_depth + 1});
+					return df0::stream::step_result::progress;
 				}
 				// CDATA
 				if (m_pos + 8 < m_xml.size() &&
@@ -354,12 +328,8 @@ bool reader<safety_level, policy>::read_next()
 						continue;
 					}
 					m_pos = cend + 3;
-					m_type = node_type::cdata;
-					m_content = m_xml.substr(cstart, cend - cstart);
-					m_name = {};
-					m_full_name = {};
-					m_node_depth = m_depth + 1;
-					return true;
+					receiver(xml::cdata{m_xml.substr(cstart, cend - cstart), m_depth + 1});
+					return df0::stream::step_result::progress;
 				}
 				// DOCTYPE or other <! ... >
 				const std::size_t dend = m_xml.find('>', m_pos);
@@ -369,12 +339,8 @@ bool reader<safety_level, policy>::read_next()
 					continue;
 				}
 				m_pos = dend + 1;
-				m_type = node_type::document_type;
-				m_content = {};
-				m_name = "DOCTYPE";
-				m_full_name = "DOCTYPE";
-				m_node_depth = m_depth + 1;
-				return true;
+				receiver(xml::doctype{m_depth + 1});
+				return df0::stream::step_result::progress;
 			}
 
 			if (n == '?')
@@ -389,13 +355,17 @@ bool reader<safety_level, policy>::read_next()
 				std::size_t nend = nstart;
 				while (nend < pend && !detail::is_xml_ws(m_xml[nend]))
 					nend++;
-				m_name = m_xml.substr(nstart, nend - nstart);
-				m_full_name = m_name;
-				m_content = {};
+				const std::string_view pi_name = m_xml.substr(nstart, nend - nstart);
 				m_pos = pend + 2;
-				m_type = node_type::processing_instruction;
-				m_node_depth = m_depth + 1;
-				return true;
+				if (pi_name == "xml")
+				{
+					receiver(xml::xml_declaration{pi_name, m_depth + 1});
+				}
+				else
+				{
+					receiver(xml::processing_instruction{pi_name, m_depth + 1});
+				}
+				return df0::stream::step_result::progress;
 			}
 
 			if (n == '/')
@@ -441,13 +411,10 @@ bool reader<safety_level, policy>::read_next()
 
 				std::string_view local_name;
 				split_name(tag_name, local_name);
-				m_type = node_type::end_element;
-				m_node_depth = m_depth;
-				m_content = {};
-				m_name = local_name;
-				m_full_name = tag_name;
+				const int d = m_depth;
 				m_depth--;
-				return true;
+				receiver(xml::end_element{local_name, tag_name, d});
+				return df0::stream::step_result::progress;
 			}
 
 			// Opening tag
@@ -527,24 +494,21 @@ bool reader<safety_level, policy>::read_next()
 
 			std::string_view local_name;
 			split_name(full_name, local_name);
-			m_name = local_name;
-			m_full_name = full_name;
-			m_content = {};
-			m_type = node_type::element;
-			m_node_depth = m_depth;
-
-			m_attr_start = attr_start;
-			m_attr_end = attr_end;
-			m_attr_pos = attr_start;
 
 			if (self_closing)
 			{
 				m_pending_end = true;
-				m_pending_end_name = m_name;
-				m_pending_end_full_name = m_full_name;
+				m_pending_end_name = local_name;
+				m_pending_end_full_name = full_name;
 			}
 
-			return true;
+			receiver(xml::begin_element{
+				local_name,
+				full_name,
+				m_xml.substr(attr_start, attr_end - attr_start),
+				m_depth
+			});
+			return df0::stream::step_result::progress;
 		}
 		else
 		{
@@ -553,14 +517,11 @@ bool reader<safety_level, policy>::read_next()
 			while (m_pos < m_xml.size() && m_xml[m_pos] != '<')
 				m_pos++;
 			const std::size_t end = m_pos;
-			m_content = m_xml.substr(start, end - start);
-			m_name = "#text";
-			m_full_name = "#text";
-			m_type = node_type::text;
-			m_node_depth = m_depth + 1;
-			if (m_ignore_blanks && detail::is_blank_text(m_content))
+			const std::string_view content = m_xml.substr(start, end - start);
+			if (m_ignore_blanks && detail::is_blank_text(content))
 				continue;
-			return true;
+			receiver(xml::text{content, m_depth + 1});
+			return df0::stream::step_result::progress;
 		}
 	}
 
@@ -569,13 +530,10 @@ bool reader<safety_level, policy>::read_next()
 	{
 		if constexpr (policy == reader_policy::lenient)
 		{
-			m_type = node_type::end_element;
-			m_node_depth = m_depth;
-			m_content = {};
-			m_name = {};
-			m_full_name = {};
+			const int d = m_depth;
 			m_depth--;
-			return true;
+			receiver(xml::end_element{{}, {}, d});
+			return df0::stream::step_result::progress;
 		}
 		else
 		{
@@ -585,68 +543,122 @@ bool reader<safety_level, policy>::read_next()
 	}
 
 	m_at_end = true;
-	m_type = node_type::none;
-	m_node_depth = -1;
-	return false;
+	return df0::stream::step_result::done;
 }
 
-template<safety_policy safety_level, reader_policy policy>
-bool reader<safety_level, policy>::move_to_first_attribute()
+template<safety_policy safety_level, reader_policy policy, typename Source>
+template<typename Receiver>
+df0::stream::step_result reader<safety_level, policy, Source>::next(Receiver&& receiver)
 {
-	if (m_type != node_type::element)
-		return false;
-
-	m_saved_element_name = m_name;
-	m_saved_element_full_name = m_full_name;
-	m_saved_element_content = m_content;
-
-	m_attr_pos = m_attr_start;
-
-	std::string_view attr_name;
-	std::string_view attr_value;
-	if (!parse_attribute_at(m_attr_pos, m_attr_end, attr_name, attr_value))
-		return false;
-
-	std::string_view local_name;
-	split_name(attr_name, local_name);
-	m_name = local_name;
-	m_full_name = attr_name;
-	m_content = attr_value;
-	m_type = node_type::attribute;
-	m_in_attributes = true;
-	return true;
+	if (m_at_end && !m_pending_end)
+		return df0::stream::step_result::done;
+	try
+	{
+		return next_impl(std::forward<Receiver>(receiver));
+	}
+	catch (...)
+	{
+		m_at_end = true;
+		m_pending_end = false;
+		m_parse_exception = std::current_exception();
+		return df0::stream::step_result::error;
+	}
 }
 
-template<safety_policy safety_level, reader_policy policy>
-bool reader<safety_level, policy>::move_to_next_attribute()
+template<safety_policy safety_level, reader_policy policy, typename Source>
+template<typename Event>
+void reader<safety_level, policy, Source>::store_event(Event&& event)
 {
-	if (!m_in_attributes)
-		return false;
-
-	std::string_view attr_name;
-	std::string_view attr_value;
-	if (!parse_attribute_at(m_attr_pos, m_attr_end, attr_name, attr_value))
-		return false;
-
-	std::string_view local_name;
-	split_name(attr_name, local_name);
-	m_name = local_name;
-	m_full_name = attr_name;
-	m_content = attr_value;
-	m_type = node_type::attribute;
-	return true;
+	using T = std::decay_t<Event>;
+	if constexpr (std::is_same_v<T, xml::begin_element>)
+	{
+		m_type = node_type::element;
+		m_node_depth = event.depth;
+		m_name = event.name;
+		m_full_name = event.full_name;
+		m_content = {};
+		m_attributes_raw = event.attributes_raw;
+	}
+	else if constexpr (std::is_same_v<T, xml::end_element>)
+	{
+		m_type = node_type::end_element;
+		m_node_depth = event.depth;
+		m_name = event.name;
+		m_full_name = event.full_name;
+		m_content = {};
+		m_attributes_raw = {};
+	}
+	else if constexpr (std::is_same_v<T, xml::text>)
+	{
+		m_type = node_type::text;
+		m_node_depth = event.depth;
+		m_name = "#text";
+		m_full_name = "#text";
+		m_content = event.content;
+		m_attributes_raw = {};
+	}
+	else if constexpr (std::is_same_v<T, xml::cdata>)
+	{
+		m_type = node_type::cdata;
+		m_node_depth = event.depth;
+		m_name = {};
+		m_full_name = {};
+		m_content = event.content;
+		m_attributes_raw = {};
+	}
+	else if constexpr (std::is_same_v<T, xml::comment>)
+	{
+		m_type = node_type::comment;
+		m_node_depth = event.depth;
+		m_name = {};
+		m_full_name = {};
+		m_content = event.content;
+		m_attributes_raw = {};
+	}
+	else if constexpr (std::is_same_v<T, xml::processing_instruction>)
+	{
+		m_type = node_type::processing_instruction;
+		m_node_depth = event.depth;
+		m_name = event.name;
+		m_full_name = event.name;
+		m_content = {};
+		m_attributes_raw = {};
+	}
+	else if constexpr (std::is_same_v<T, xml::xml_declaration>)
+	{
+		m_type = node_type::xml_declaration;
+		m_node_depth = event.depth;
+		m_name = event.name;
+		m_full_name = event.name;
+		m_content = {};
+		m_attributes_raw = {};
+	}
+	else if constexpr (std::is_same_v<T, xml::doctype>)
+	{
+		m_type = node_type::document_type;
+		m_node_depth = event.depth;
+		m_name = "DOCTYPE";
+		m_full_name = "DOCTYPE";
+		m_content = {};
+		m_attributes_raw = {};
+	}
 }
 
-template<safety_policy safety_level, reader_policy policy>
-void reader<safety_level, policy>::move_to_element()
+template<safety_policy safety_level, reader_policy policy, typename Source>
+bool reader<safety_level, policy, Source>::read_next()
 {
-	if (!m_in_attributes)
-		return;
-	m_in_attributes = false;
-	m_type = node_type::element;
-	m_name = m_saved_element_name;
-	m_full_name = m_saved_element_full_name;
-	m_content = m_saved_element_content;
+	auto rc = next([this](auto&& event) { store_event(std::forward<decltype(event)>(event)); });
+	if (rc == df0::stream::step_result::error)
+	{
+		if (m_parse_exception)
+		{
+			auto e = m_parse_exception;
+			m_parse_exception = nullptr;
+			std::rethrow_exception(e);
+		}
+		return false;
+	}
+	return rc == df0::stream::step_result::progress;
 }
 
 } // namespace native::inlined
