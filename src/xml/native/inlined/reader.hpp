@@ -204,6 +204,12 @@ public:
 	/// @brief Returns the type of the current node.
 	node_type type() const noexcept { return m_type; }
 
+	/// @brief Returns the stored parse exception after `next()` returned `error`.
+	[[nodiscard]] std::exception_ptr parse_exception() const noexcept
+	{
+		return m_parse_exception;
+	}
+
 	/// @brief Accessor for the shared traversal state.
 	bool node_ahead_flag() const noexcept { return m_state.m_node_ahead_flag; }
 	/// @brief Mutator for the shared traversal state.
@@ -306,8 +312,6 @@ df0::stream::step_result cursor<Source, safety_level, policy, max_attribute_size
 	{
 		if (m_at_end)
 			break;
-
-		skip_ws();
 
 		if (m_pos >= m_xml.size())
 			break;
@@ -552,8 +556,16 @@ df0::stream::step_result cursor<Source, safety_level, policy, max_attribute_size
 		if constexpr (policy == reader_policy::lenient)
 		{
 			const int d = m_depth;
+			const auto& open = m_open_names[m_depth];
+			const std::string_view full_name =
+				m_xml.substr(open.offset, open.length);
+
+			std::string_view local_name;
+			split_name(full_name, local_name);
+
 			m_depth--;
-			receiver(xml::end_element{{}, {}, d});
+
+			receiver(xml::end_element{local_name, full_name, d});
 			return df0::stream::step_result::progress;
 		}
 		else
