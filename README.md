@@ -600,6 +600,7 @@ Parse XML using modern C++20 API:
         ...
 
         // Find node using range algorithm
+        // Note: Dereferencing the iterator throws if the element is not found (in strict mode)
         auto name_node = std::ranges::find_if(children, [](auto n) { return n.name() == "name"; });
         auto name = collect_text(*name_node);
         if (id == 101) enforce(name == "Smartphone", "name"_v = name);
