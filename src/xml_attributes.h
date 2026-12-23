@@ -70,7 +70,7 @@ private:
 template<safety_policy safety_level>
 attributes_view<safety_level> attributes(const node_ref<safety_level>& node)
 {
-    return attributes_view<safety_level>{node.state()->xml_reader};
+    return attributes_view<safety_level>{*node.reader_pointer()};
 }
 
 /**

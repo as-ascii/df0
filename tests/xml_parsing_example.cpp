@@ -62,17 +62,29 @@ int main()
             auto category = xml::attribute_value(product_node, "category").value_or("General");
             if (id == 102) enforce(category == "books", "category"_v = category);
 
+            // Helper: collect text content by iterating descendant text nodes.
+            auto collect_text = [](const xml::node_ref<>& node) {
+                std::string result;
+                for (auto c : xml::descendants(node))
+                {
+                    if (c.type() == xml::node_type::text || c.type() == xml::node_type::cdata)
+                        result.append(c.content());
+                }
+                return result;
+            };
+
             // Find node using range algorithm
             // Note: Dereferencing the iterator throws if the element is not found (in strict mode)
-            auto name = std::ranges::find_if(children, [](auto n) { return n.name() == "name"; })->string_value();
+            auto name_node = std::ranges::find_if(children, [](auto n) { return n.name() == "name"; });
+            auto name = collect_text(*name_node);
             if (id == 101) enforce(name == "Smartphone", "name"_v = name);
             else if (id == 102) enforce(name == "C++ Programming", "name"_v = name);
 
             // Find node using range algorithm
             auto price_node = std::ranges::find_if(children, [](auto n) { return n.name() == "price"; });
 
-            // Convert node content to double
-            double price = convert::to<double>(*price_node);
+            // Convert node text content to double
+            double price = convert::to<double>(collect_text(*price_node));
             auto currency = xml::attribute_value(*price_node, "currency").value_or("USD");
             enforce(currency == "USD", "currency"_v = currency);
 

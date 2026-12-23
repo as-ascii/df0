@@ -16,7 +16,6 @@
 #include "xml_children.h"
 #include "xml/reader.h"
 #include "zip/reader.hpp"
-#include "xml_fixer.h"
 #include "xml_root_element.h"
 #include "xml_attributes.h"
 #include "text_formatting.h"
@@ -820,12 +819,21 @@ void common_xml_document_parser<safety_level, auditor_type>::onODFAnnotation(
 	std::string creator;
 	std::string date;
 	std::string content;
+	auto get_text = [&](xml::node_ref<safety_level>& node) {
+		std::string result;
+		for (auto c: descendants(node, auditor()))
+		{
+			if (c.type() == node_type::text || c.type() == node_type::cdata)
+				result.append(c.content());
+		}
+		return result;
+	};
 	for (auto node: children(xml_node, auditor()))
 	{
 		if (node.name() == "creator")
-			creator = node.string_value();
+			creator = get_text(node);
 		if (node.name() == "date")
-			date = node.string_value();
+			date = get_text(node);
 		if (node.name() == "p")
 		{
 			if (!content.empty())
@@ -992,9 +1000,7 @@ void common_xml_document_parser<safety_level, auditor_type>::extractText(
 	{
 		if (mode == FIX_XML)
 		{
-			xml_fixer xml_fixer;
-			std::string fixed_xml = xml_fixer.fix(std::string{xml_contents});
-			xml::reader<safety_level> reader(std::move(fixed_xml), blanks());
+			xml::reader<safety_level, xml::native::inlined::reader_policy::lenient> reader(xml_contents, blanks());
 			text = parseXmlData(
 				children(reader, auditor()),
 				mode,
@@ -1029,14 +1035,23 @@ void common_xml_document_parser<safety_level, auditor_type>::parseODFMetadata(
 			{
 				for (auto node: children(sub_node, auditor()))
 				{
+					auto node_text = [&]{
+						std::string result;
+						for (auto c: descendants(node, auditor()))
+						{
+							if (c.type() == node_type::text || c.type() == node_type::cdata)
+								result.append(c.content());
+						}
+						return result;
+					};
 					if (node.name() == "initial-creator")
-						metadata.author = node.string_value();
+						metadata.author = node_text();
 					if (node.name() == "creation-date")
-						metadata.creation_date = convert::try_to<std::chrono::sys_seconds>(with::date_format::iso8601{node.string_value()});
+						metadata.creation_date = convert::try_to<std::chrono::sys_seconds>(with::date_format::iso8601{node_text()});
 					if (node.name() == "creator")
-						metadata.last_modified_by = node.string_value();
+						metadata.last_modified_by = node_text();
 					if (node.name() == "date")
-						metadata.last_modification_date = convert::try_to<std::chrono::sys_seconds>(with::date_format::iso8601{node.string_value()});
+						metadata.last_modification_date = convert::try_to<std::chrono::sys_seconds>(with::date_format::iso8601{node_text()});
 					if (node.name() == "document-statistic")
 					{
 						metadata.page_count = attribute_value<int>(node, "meta:page-count").unwrap();

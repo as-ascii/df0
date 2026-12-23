@@ -7,23 +7,34 @@
 /*                                                                        */
 /**************************************************************************/
 
+/**************************************************************************/
+/*                                                                        */
+/*  DF-0: Data processing Framework with Zero-overhead                    */
+/*                                                                        */
+/*  Copyright (c) DF-0 Team               https://github.com/df0-io/df0   */
+/*  SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-DF0-Commercial   */
+/*                                                                        */
+/**************************************************************************/
+
 #ifndef DF0_XML_NODE_REF_H
 #define DF0_XML_NODE_REF_H
 
-#include <memory>
+#include "xml/reader.h"
 #include "xml_iterator_state.h"
-#include "not_null.h"
 #include "ranged.h"
 #include "convert_base.h"
+#include <optional>
+#include <string_view>
 
 namespace df0::xml
 {
 
 /**
- * @brief A reference to the current XML node in the reader.
+ * @brief A non-owning reference to the current XML node in a reader.
  *
  * @tparam safety_level The safety policy to use.
- * @warning This reference relies on the state of a single-pass XML reader. Advancing the reader invalidates this reference.
+ * @warning This reference relies on the state of a single-pass XML reader.
+ *          Advancing the reader invalidates this reference.
  * @sa @ref xml_parsing_example.cpp "XML parsing example"
  */
 template <safety_policy safety_level = default_safety_level>
@@ -31,33 +42,33 @@ class node_ref
 {
 public:
     /**
-     * @brief Constructs a reference from an iterator state.
-     * @param state The shared iterator state.
+     * @brief Constructs a reference to the reader's current node.
+     * @param reader Non-owning pointer to the XML reader.
      */
-    explicit node_ref(not_null<std::shared_ptr<iterator_state<safety_level>>, safety_level> state)
-        : m_state(std::move(state)) {}
+    explicit node_ref(reader<safety_level>* reader) noexcept : m_reader(reader) {}
+
     /// Returns the local name of the node.
-    std::string_view name() const { return m_state->xml_reader.name(); }
+    std::string_view name() const { return m_reader->name(); }
     /// Returns the full name (including namespace prefix) of the node.
-    std::string_view full_name() const { return m_state->xml_reader.full_name(); }
-    /// Returns the content of the node (e.g., text content).
-    std::string_view content() const { return m_state->xml_reader.content(); }
-    /// Returns the string value of the node (concatenated text of children).
-    std::string_view string_value() const { return m_state->xml_reader.string_value(); }
+    std::string_view full_name() const { return m_reader->full_name(); }
+    /// Returns the content of the node (text content for text nodes).
+    std::string_view content() const { return m_reader->content(); }
     /// Returns the depth of the node in the XML tree.
-    non_negative<int, safety_level> depth() const { return m_state->xml_reader.depth(); }
+    non_negative<int, safety_level> depth() const { return m_reader->depth(); }
     /// Returns the type of the node.
-    node_type type() const { return m_state->xml_reader.type(); }
-    /// Returns the shared iterator state associated with this node reference.
-    const not_null<std::shared_ptr<iterator_state<safety_level>>, safety_level>& state() const { return m_state; }
+    node_type type() const { return m_reader->type(); }
+    /// Returns the reader that owns the current node.
+    reader<safety_level>* reader_pointer() const noexcept { return m_reader; }
+    /// Returns the traversal state owned by the reader.
+    iterator_state& state() const noexcept { return m_reader->state(); }
 
 private:
-    not_null<std::shared_ptr<iterator_state<safety_level>>, safety_level> m_state;
+    reader<safety_level>* m_reader;
 };
 
 /**
  * @brief Conversion implementation to convert a `node_ref` to another type `T`.
- * This is done by attempting to convert the node's string value.
+ * This is done by attempting to convert the node's content.
  * @tparam T The target type.
  * @tparam safety_level The safety policy.
  */
@@ -65,7 +76,7 @@ template<typename T, safety_policy safety_level>
 requires convert::conversion_implementation_exists<T, std::string_view>
 std::optional<T> convert_impl(const node_ref<safety_level>& node, convert::dest_type_tag<T>) noexcept
 {
-    return convert::try_to<T>(node.string_value());
+    return convert::try_to<T>(node.content());
 }
 
 }

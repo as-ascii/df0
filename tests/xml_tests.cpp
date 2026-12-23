@@ -13,6 +13,17 @@
 
 using namespace df0;
 
+static std::string element_text(const xml::node_ref<>& node)
+{
+    std::string result;
+    for (auto c : xml::descendants(node))
+    {
+        if (c.type() == xml::node_type::text || c.type() == xml::node_type::cdata)
+            result.append(c.content());
+    }
+    return result;
+}
+
 TEST(XmlTests, IterateChildren)
 {
     std::string xml = "<root><item>A</item><item>B</item></root>";
@@ -22,7 +33,7 @@ TEST(XmlTests, IterateChildren)
     for (auto node : xml::children(xml::root_element(reader)))
     {
         if (node.name() == "item")
-            contents.push_back(std::string(node.string_value()));
+            contents.push_back(element_text(node));
     }
 
     ASSERT_EQ(contents.size(), 2);
@@ -82,7 +93,7 @@ TEST(XmlTests, Descendants)
     for (auto node : xml::descendants(reader))
     {
         if (node.type() == xml::node_type::element && node.name() == "item")
-            contents.push_back(std::string(node.string_value()));
+            contents.push_back(element_text(node));
     }
 
     ASSERT_EQ(contents.size(), 2);
@@ -125,7 +136,7 @@ TEST(XmlTests, Namespaces)
         if (node.type() == xml::node_type::element && node.name() == "td")
         {
             found_td = true;
-            EXPECT_EQ(node.string_value(), "Apples");
+            EXPECT_EQ(element_text(node), "Apples");
             EXPECT_EQ(std::string(node.full_name()), "h:td");
         }
     }
@@ -138,7 +149,7 @@ TEST(XmlTests, ConvertNode)
     xml::reader reader(xml);
     auto root = xml::root_element(reader);
     auto item = *xml::children(root).begin();
-    EXPECT_DOUBLE_EQ(convert::to<double>(item), 123.45);
+    EXPECT_DOUBLE_EQ(convert::to<double>(element_text(item)), 123.45);
 }
 
 TEST(XmlTests, BlanksOption)
@@ -199,5 +210,5 @@ TEST(XmlTests, CDataHandling)
     std::string xml = "<root><![CDATA[<escaped>]]></root>";
     xml::reader reader(xml);
     auto root = xml::root_element(reader);
-    EXPECT_EQ(root.string_value(), "<escaped>");
+    EXPECT_EQ(element_text(root), "<escaped>");
 }
