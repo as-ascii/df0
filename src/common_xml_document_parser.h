@@ -635,7 +635,7 @@ void common_xml_document_parser<safety_level, auditor_type>::onODFOOXMLBold(
 	bool& children_processed, std::string& level_suffix, bool first_on_level)
 {
 	audit::scope audit_scope{auditor(), audit::no_context};
-	m_context_stack.top().is_bold = attribute_value(xml_node, "val").value_or("") != "false";
+	m_context_stack.top().is_bold = xml::attribute_value(xml_node, "val").value_or("") != "false";
 }
 
 template <safety_policy safety_level, typename auditor_type>
@@ -645,7 +645,7 @@ void common_xml_document_parser<safety_level, auditor_type>::onODFOOXMLItalic(
 	bool& children_processed, std::string& level_suffix, bool first_on_level)
 {
 	audit::scope audit_scope{auditor(), audit::no_context};
-	m_context_stack.top().is_italic = attribute_value(xml_node, "val").value_or("") != "false";
+	m_context_stack.top().is_italic = xml::attribute_value(xml_node, "val").value_or("") != "false";
 }
 
 template <safety_policy safety_level, typename auditor_type>
@@ -655,7 +655,7 @@ void common_xml_document_parser<safety_level, auditor_type>::onODFOOXMLUnderline
 	bool& children_processed, std::string& level_suffix, bool first_on_level)
 {
 	audit::scope audit_scope{auditor(), audit::no_context};
-	m_context_stack.top().is_underline = attribute_value(xml_node, "val").value_or("") != "none";
+	m_context_stack.top().is_underline = xml::attribute_value(xml_node, "val").value_or("") != "none";
 }
 
 template <safety_policy safety_level, typename auditor_type>
@@ -725,7 +725,7 @@ void common_xml_document_parser<safety_level, auditor_type>::onODFUrl(
 	bool& children_processed, std::string& level_suffix, bool first_on_level)
 {
 	audit::scope audit_scope{auditor(), audit::no_context};
-	std::string mlink { attribute_value(xml_node, "href").value_or("") };
+	std::string mlink { xml::attribute_value(xml_node, "href").value_or("") };
 	emit_message_impl(document::link{.url = mlink});
 	std::string text_link = parseXmlChildren(xml_node, mode, zipfile);
 	text += formatUrl(mlink, text_link);
@@ -740,14 +740,14 @@ void common_xml_document_parser<safety_level, auditor_type>::onODFOOXMLListStyle
 	bool& children_processed, std::string& level_suffix, bool first_on_level)
 {
 	audit::scope audit_scope{auditor(), audit::no_context};
-	std::string style_code { attribute_value(xml_node, "name").value_or("") };
+	std::string style_code { xml::attribute_value(xml_node, "name").value_or("") };
 	if (!style_code.empty())
 	{
 		ListStyleVector list_style(10, common_xml_document_parser<safety_level, auditor_type>::bullet);
-		for (auto node: children(xml_node, auditor()))
+		for (auto node: xml::children(xml_node, auditor()))
 		{
 			std::string_view list_style_name = node.name();
-			unsigned int level = attribute_value<unsigned int>(node, "level").value_or(1);
+			unsigned int level = xml::attribute_value<unsigned int>(node, "level").value_or(1);
 			if (level <= 10 && level > 0)
 			{
 				if (list_style_name == "list-level-style-number")
@@ -772,13 +772,13 @@ void common_xml_document_parser<safety_level, auditor_type>::onODFOOXMLList(
 	getListDepth()++;
 	std::string header;
 	common_xml_document_parser<safety_level, auditor_type>::odfooxml_list_style list_style = common_xml_document_parser<safety_level, auditor_type>::bullet;
-	std::string style_name { attribute_value(xml_node, "style-name").value_or("") };
+	std::string style_name { xml::attribute_value(xml_node, "style-name").value_or("") };
 	if (getListDepth() <= 10 && !style_name.empty() && getListStyles().find(style_name) != getListStyles().end())
 		list_style = getListStyles()[style_name].at(getListDepth() - 1);
 	std::string list_type = (list_style == common_xml_document_parser<safety_level, auditor_type>::number ? "decimal" : "disc");
 	emit_message_impl(document::list{.type = list_type});
 
-	for (auto node: children(xml_node, auditor()))
+	for (auto node: xml::children(xml_node, auditor()))
 	{
 		std::string_view list_element_type = node.name();
 		if (list_element_type == "list-header")
@@ -821,14 +821,14 @@ void common_xml_document_parser<safety_level, auditor_type>::onODFAnnotation(
 	std::string content;
 	auto get_text = [&](xml::node_ref<safety_level>& node) {
 		std::string result;
-		for (auto c: descendants(node, auditor()))
+		for (auto c: xml::descendants(node, auditor()))
 		{
 			if (c.type() == xml::node_type::text || c.type() == xml::node_type::cdata)
 				result.append(c.content());
 		}
 		return result;
 	};
-	for (auto node: children(xml_node, auditor()))
+	for (auto node: xml::children(xml_node, auditor()))
 	{
 		if (node.name() == "creator")
 			creator = get_text(node);
@@ -877,7 +877,7 @@ void common_xml_document_parser<safety_level, auditor_type>::onODFObject(
 	bool& children_processed, std::string& level_suffix, bool first_on_level)
 {
 	audit::scope audit_scope{auditor(), audit::no_context};
-	std::string_view href = attribute_value(xml_node, "href").value_or("");
+	std::string_view href = xml::attribute_value(xml_node, "href").value_or("");
 	std::string content_fn = std::string{href.substr(0, 2) == "./" ? href.substr(2) : href} + "/content.xml";
 	std::string content;
 	const bool content_read_ok = zipfile->read_all(
@@ -941,7 +941,7 @@ std::string common_xml_document_parser<safety_level, auditor_type>::parseXmlData
 	for (auto node: xml_nodes)
 	{
 		bool space_preserve_prev = m_context_stack.top().space_preserve;
-		std::string_view space_attr = attribute_value(node, "space").value_or("");
+		std::string_view space_attr = xml::attribute_value(node, "space").value_or("");
 		if (!space_attr.empty())
 		{
 			if (space_attr == "preserve")
@@ -969,7 +969,7 @@ std::string common_xml_document_parser<safety_level, auditor_type>::parseXmlChil
 	audit::scope audit_scope{auditor(), audit::no_context};
 	std::string text;
 	text = parseXmlData(
-		children(xml_node, auditor()),
+		xml::children(xml_node, auditor()),
 		mode,
 		zipfile);
 	return text;
@@ -1002,7 +1002,7 @@ void common_xml_document_parser<safety_level, auditor_type>::extractText(
 		{
 			xml::reader<safety_level> reader(xml_contents, blanks(), xml::reader_policy::lenient);
 			text = parseXmlData(
-				children(reader, auditor()),
+				xml::children(reader, auditor()),
 				mode,
 				zipfile);
 		}
@@ -1010,7 +1010,7 @@ void common_xml_document_parser<safety_level, auditor_type>::extractText(
 		{
 			xml::reader<safety_level> xml_reader(xml_contents, blanks());
 			text = parseXmlData(
-				children(xml_reader, auditor()),
+				xml::children(xml_reader, auditor()),
 				mode,
 				zipfile);
 		}
@@ -1029,15 +1029,15 @@ void common_xml_document_parser<safety_level, auditor_type>::parseODFMetadata(
 	try
 	{
 		xml::reader<safety_level> xml_reader(xml_content, xml::reader_blanks::ignore);
-		for (auto sub_node: children(root_element(xml_reader), auditor()))
+		for (auto sub_node: xml::children(xml::root_element(xml_reader), auditor()))
 		{
 			if (sub_node.name() == "meta")
 			{
-				for (auto node: children(sub_node, auditor()))
+				for (auto node: xml::children(sub_node, auditor()))
 				{
 					auto node_text = [&]{
 						std::string result;
-						for (auto c: descendants(node, auditor()))
+						for (auto c: xml::descendants(node, auditor()))
 						{
 							if (c.type() == xml::node_type::text || c.type() == xml::node_type::cdata)
 								result.append(c.content());
@@ -1054,12 +1054,12 @@ void common_xml_document_parser<safety_level, auditor_type>::parseODFMetadata(
 						metadata.last_modification_date = convert::try_to<std::chrono::sys_seconds>(with::date_format::iso8601{node_text()});
 					if (node.name() == "document-statistic")
 					{
-						metadata.page_count = attribute_value<int>(node, "meta:page-count").unwrap();
+						metadata.page_count = xml::attribute_value<int>(node, "meta:page-count").unwrap();
 						if (!metadata.page_count)
-							metadata.page_count = attribute_value<int>(node, "page-count").unwrap();
-						metadata.word_count = attribute_value<int>(node, "meta:word-count").unwrap();
+							metadata.page_count = xml::attribute_value<int>(node, "page-count").unwrap();
+						metadata.word_count = xml::attribute_value<int>(node, "meta:word-count").unwrap();
 						if (!metadata.word_count)
-							metadata.word_count = attribute_value<int>(node, "word-count").unwrap();
+							metadata.word_count = xml::attribute_value<int>(node, "word-count").unwrap();
 					}
 				}
 			}
