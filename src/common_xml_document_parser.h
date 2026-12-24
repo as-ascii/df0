@@ -1000,7 +1000,7 @@ void common_xml_document_parser<safety_level, auditor_type>::extractText(
 	{
 		if (mode == FIX_XML)
 		{
-			xml::reader<safety_level, xml::native::inlined::reader_policy::lenient> reader(xml_contents, blanks());
+			xml::reader<safety_level> reader(xml_contents, blanks(), xml::reader_policy::lenient);
 			text = parseXmlData(
 				children(reader, auditor()),
 				mode,

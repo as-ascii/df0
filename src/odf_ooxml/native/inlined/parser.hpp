@@ -502,7 +502,7 @@ void parser<safety_level, auditor_type>::readOOXMLComments(zip::reader& zipfile,
 	DF0_THROW_IF (!comments_read, "Error reading word/comments.xml");
 	try
 	{
-		xml::reader<safety_level, xml::native::inlined::reader_policy::lenient> xml_reader(content, blanks());
+		xml::reader<safety_level> xml_reader(content, blanks(), xml::reader_policy::lenient);
 		for (auto node: children(root_element(xml_reader), auditor()))
 		{
 			if (node.name() == "comment")
@@ -542,7 +542,7 @@ void parser<safety_level, auditor_type>::readOOXMLRelationships(zip::reader& zip
 	DF0_THROW_IF (!relationships_read, "Error reading word/_rels/document.xml.rels");
 	try
 	{
-		xml::reader<safety_level, xml::native::inlined::reader_policy::lenient> xml_reader(content, blanks());
+		xml::reader<safety_level> xml_reader(content, blanks(), xml::reader_policy::lenient);
 		for (auto node: children(root_element(xml_reader), auditor()))
 		{
 			if (node.name() == "Relationship")
@@ -578,7 +578,7 @@ void parser<safety_level, auditor_type>::readStyles(zip::reader& zipfile, xml_pa
 	DF0_THROW_IF (!styles_read, "Error reading styles.xml");
 	try
 	{
-		xml::reader<safety_level, xml::native::inlined::reader_policy::lenient> xml_reader(content, blanks());
+		xml::reader<safety_level> xml_reader(content, blanks(), xml::reader_policy::lenient);
 		parseXmlData(
 			children(xml_reader, auditor()),
 			mode,
@@ -723,7 +723,7 @@ void parser<safety_level, auditor_type>::parse(
 				DF0_THROW_IF(mode == STRIP_XML, "Stripping XML is not possible for xlsx files", errors::program_logic{});
 				try
 				{
-					xml::reader<safety_level, xml::native::inlined::reader_policy::lenient> xml_reader(content, blanks());
+					xml::reader<safety_level> xml_reader(content, blanks(), xml::reader_policy::lenient);
 					for (auto node: children(root_element(xml_reader), auditor()))
 					{
 						if (node.name() == "si")

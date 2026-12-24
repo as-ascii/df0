@@ -37,18 +37,18 @@ namespace df0::xml
  *
  * @tparam Source Source type satisfying `concepts::xml_source`.
  * @tparam safety_level Safety policy used by returned strong types.
- * @tparam policy Strict or lenient malformed-input behaviour.
  * @tparam max_attribute_size Bounded attribute buffer for future
  *         stream-source support.
+ * @note Malformed-input behaviour is selected at construction time via
+ *       `reader_policy::strict` or `reader_policy::lenient`.
  * @sa reader
  * @sa @ref xml_parsing_example.cpp "XML parsing example"
  */
 template<
 	concepts::xml_source Source = std::string_view,
 	safety_policy safety_level = default_safety_level,
-	native::inlined::reader_policy policy = native::inlined::reader_policy::strict,
 	std::size_t max_attribute_size = 256>
-using cursor = native::inlined::cursor<Source, safety_level, policy, max_attribute_size>;
+using cursor = native::inlined::cursor<Source, safety_level, max_attribute_size>;
 
 } // namespace df0::xml
 

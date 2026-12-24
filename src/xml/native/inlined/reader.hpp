@@ -36,6 +36,19 @@ namespace df0::xml
 enum class reader_blanks { keep, ignore };
 
 /**
+ * @brief Parser behaviour selector for the native XML reader.
+ *
+ * @note `strict` rejects malformed XML with `errors::uninterpretable_data{}`.
+ * @note `lenient` performs best-effort recovery: closes unclosed elements at
+ *       EOF, ignores text after the root, and skips mismatched closing tags.
+ */
+enum class reader_policy
+{
+	strict,
+	lenient
+};
+
+/**
  * @brief Represents the type of an XML node.
  */
 enum class node_type
@@ -62,19 +75,6 @@ enum class node_type
 
 namespace native::inlined
 {
-
-/**
- * @brief Parser behaviour selector for the native XML reader.
- *
- * @note `strict` rejects malformed XML with `errors::uninterpretable_data{}`.
- * @note `lenient` performs best-effort recovery: closes unclosed elements at
- *       EOF, ignores text after the root, and skips mismatched closing tags.
- */
-enum class reader_policy
-{
-	strict,
-	lenient
-};
 
 /**
  * @brief Compile-time maximum nesting depth tracked by the native reader.
@@ -126,12 +126,15 @@ inline bool is_blank_text(std::string_view s) noexcept
  *         zero-copy views; stream sources are accepted at the concept
  *         boundary but their incremental read path is pending.
  * @tparam safety_level Safety policy used by returned strong types.
- * @tparam policy Strict or lenient malformed-input behaviour.
  * @tparam max_attribute_size Bounded attribute buffer for future
  *         stream-source support (see `[API-STREAM-CURSOR_NAMING]` and
  *         the component documentation). Not yet used by the string-like
  *         fast path.
  *
+ * @note Malformed-input behaviour (`reader_policy::strict` vs
+ *       `reader_policy::lenient`) is selected at construction time, so
+ *       one cursor type serves both modes and interoperates with all
+ *       existing XML views and parsers.
  * @note Range views (`children`, `descendants`, `nodes`, `attributes`)
  *       are in-memory adapters valid only for contiguous, synchronous
  *       XML sources. The primary API is `next(receiver)`.
@@ -139,7 +142,6 @@ inline bool is_blank_text(std::string_view s) noexcept
 template<
 	concepts::xml_source Source = std::string_view,
 	safety_policy safety_level = default_safety_level,
-	reader_policy policy = reader_policy::strict,
 	std::size_t max_attribute_size = 256>
 class cursor
 {
@@ -150,10 +152,14 @@ class cursor
 		"df0::xml::cursor: max_attribute_size must be positive");
 
 public:
-	explicit cursor(Source xml, reader_blanks blanks_option = reader_blanks::keep)
+	explicit cursor(
+		Source xml,
+		reader_blanks blanks_option = reader_blanks::keep,
+		reader_policy parse_policy = reader_policy::strict)
 		: m_source(std::move(xml)),
 		  m_xml(std::string_view{m_source}),
-		  m_ignore_blanks(blanks_option == reader_blanks::ignore)
+		  m_ignore_blanks(blanks_option == reader_blanks::ignore),
+		  m_policy(parse_policy)
 	{
 	}
 
@@ -224,6 +230,7 @@ private:
 	std::string_view m_xml;
 	std::size_t m_pos = 0;
 	bool m_ignore_blanks = false;
+	reader_policy m_policy = reader_policy::strict;
 
 	node_type m_type = node_type::none;
 	int m_node_depth = -1;
@@ -277,7 +284,7 @@ private:
 
 	void malformed()
 	{
-		if constexpr (policy == reader_policy::strict)
+		if (m_policy == reader_policy::strict)
 		{
 			throw DF0_MAKE_ERROR("Malformed XML", errors::uninterpretable_data{});
 		}
@@ -291,9 +298,9 @@ private:
 	void store_event(Event&& event);
 };
 
-template<concepts::xml_source Source, safety_policy safety_level, reader_policy policy, std::size_t max_attribute_size>
+template<concepts::xml_source Source, safety_policy safety_level, std::size_t max_attribute_size>
 template<typename Receiver>
-df0::stream::step_result cursor<Source, safety_level, policy, max_attribute_size>::next_impl(Receiver&& receiver)
+df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_impl(Receiver&& receiver)
 {
 	if (m_pending_end)
 	{
@@ -413,7 +420,7 @@ df0::stream::step_result cursor<Source, safety_level, policy, max_attribute_size
 
 				if (m_depth < 0)
 				{
-					if constexpr (policy == reader_policy::strict)
+					if (m_policy == reader_policy::strict)
 					{
 						throw DF0_MAKE_ERROR("Unexpected closing tag",
 						                     errors::uninterpretable_data{});
@@ -422,7 +429,7 @@ df0::stream::step_result cursor<Source, safety_level, policy, max_attribute_size
 					continue;
 				}
 
-				if constexpr (policy == reader_policy::strict)
+				if (m_policy == reader_policy::strict)
 				{
 					const auto& expected = m_open_names[m_depth];
 					const std::string_view expected_name = m_xml.substr(expected.offset, expected.length);
@@ -500,7 +507,7 @@ df0::stream::step_result cursor<Source, safety_level, policy, max_attribute_size
 
 			if (m_depth + 1 >= static_cast<int>(xml_max_depth))
 			{
-				if constexpr (policy == reader_policy::strict)
+				if (m_policy == reader_policy::strict)
 				{
 					throw DF0_MAKE_ERROR("XML depth limit exceeded",
 					                     errors::uninterpretable_data{});
@@ -552,7 +559,7 @@ df0::stream::step_result cursor<Source, safety_level, policy, max_attribute_size
 	// End of input
 	if (!m_at_end && m_depth >= 0)
 	{
-		if constexpr (policy == reader_policy::lenient)
+		if (m_policy == reader_policy::lenient)
 		{
 			const int d = m_depth;
 			const auto& open = m_open_names[m_depth];
@@ -578,9 +585,9 @@ df0::stream::step_result cursor<Source, safety_level, policy, max_attribute_size
 	return df0::stream::step_result::done;
 }
 
-template<concepts::xml_source Source, safety_policy safety_level, reader_policy policy, std::size_t max_attribute_size>
+template<concepts::xml_source Source, safety_policy safety_level, std::size_t max_attribute_size>
 template<typename Receiver>
-df0::stream::step_result cursor<Source, safety_level, policy, max_attribute_size>::next(Receiver&& receiver)
+df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next(Receiver&& receiver)
 {
 	if (m_at_end && !m_pending_end)
 		return df0::stream::step_result::done;
@@ -597,9 +604,9 @@ df0::stream::step_result cursor<Source, safety_level, policy, max_attribute_size
 	}
 }
 
-template<concepts::xml_source Source, safety_policy safety_level, reader_policy policy, std::size_t max_attribute_size>
+template<concepts::xml_source Source, safety_policy safety_level, std::size_t max_attribute_size>
 template<typename Event>
-void cursor<Source, safety_level, policy, max_attribute_size>::store_event(Event&& event)
+void cursor<Source, safety_level, max_attribute_size>::store_event(Event&& event)
 {
 	using T = std::decay_t<Event>;
 	if constexpr (std::is_same_v<T, xml::begin_element>)
@@ -676,8 +683,8 @@ void cursor<Source, safety_level, policy, max_attribute_size>::store_event(Event
 	}
 }
 
-template<concepts::xml_source Source, safety_policy safety_level, reader_policy policy, std::size_t max_attribute_size>
-bool cursor<Source, safety_level, policy, max_attribute_size>::read_next()
+template<concepts::xml_source Source, safety_policy safety_level, std::size_t max_attribute_size>
+bool cursor<Source, safety_level, max_attribute_size>::read_next()
 {
 	auto rc = next([this](auto&& event) { store_event(std::forward<decltype(event)>(event)); });
 	if (rc == df0::stream::step_result::error)
@@ -696,15 +703,13 @@ bool cursor<Source, safety_level, policy, max_attribute_size>::read_next()
 /**
  * @brief Compatibility alias for the string-view XML cursor.
  *
- * `reader<safety_level, policy>` resolves to
- * `cursor<std::string_view, safety_level, policy>` so in-memory XML
- * callers keep the familiar API while the primary primitive is the
- * source-generic `cursor`. `reader` is not the long-term primitive.
+ * `reader<safety_level>` resolves to `cursor<std::string_view, safety_level>`
+ * so in-memory XML callers keep the familiar API while the primary primitive
+ * is the source-generic `cursor`. `reader` is not the long-term primitive.
  */
 template<
-	safety_policy safety_level = default_safety_level,
-	reader_policy policy = reader_policy::strict>
-using reader = cursor<std::string_view, safety_level, policy>;
+	safety_policy safety_level = default_safety_level>
+using reader = cursor<std::string_view, safety_level>;
 
 } // namespace native::inlined
 
