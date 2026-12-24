@@ -852,7 +852,7 @@ attributes::metadata parser<safety_level, auditor_type>::metaData(zip::reader& z
 				std::string result;
 				for (auto c: descendants(node, auditor()))
 				{
-					if (c.type() == node_type::text || c.type() == node_type::cdata)
+					if (c.type() == xml::node_type::text || c.type() == xml::node_type::cdata)
 						result.append(c.content());
 				}
 				return result;
@@ -891,7 +891,7 @@ attributes::metadata parser<safety_level, auditor_type>::metaData(zip::reader& z
 				std::string result;
 				for (auto c: descendants(node, auditor()))
 				{
-					if (c.type() == node_type::text || c.type() == node_type::cdata)
+					if (c.type() == xml::node_type::text || c.type() == xml::node_type::cdata)
 						result.append(c.content());
 				}
 				return result;

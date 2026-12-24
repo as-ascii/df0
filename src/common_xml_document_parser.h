@@ -823,7 +823,7 @@ void common_xml_document_parser<safety_level, auditor_type>::onODFAnnotation(
 		std::string result;
 		for (auto c: descendants(node, auditor()))
 		{
-			if (c.type() == node_type::text || c.type() == node_type::cdata)
+			if (c.type() == xml::node_type::text || c.type() == xml::node_type::cdata)
 				result.append(c.content());
 		}
 		return result;
@@ -1039,7 +1039,7 @@ void common_xml_document_parser<safety_level, auditor_type>::parseODFMetadata(
 						std::string result;
 						for (auto c: descendants(node, auditor()))
 						{
-							if (c.type() == node_type::text || c.type() == node_type::cdata)
+							if (c.type() == xml::node_type::text || c.type() == xml::node_type::cdata)
 								result.append(c.content());
 						}
 						return result;
