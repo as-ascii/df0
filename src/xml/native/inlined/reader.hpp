@@ -13,7 +13,6 @@
 #include "../../../safety_policy.h"
 #include "../../../error_tags.h"
 #include "../../../make_error.h"
-#include "../../../non_negative.h"
 #include "../../../ranged.h"
 #include "../../../stream/step_result.hpp"
 #include "../../../xml_iterator_state.h"
