@@ -9,7 +9,12 @@
 
 #include "df0.hpp"
 #include "gtest/gtest.h"
+#include <algorithm>
+#include <cstddef>
 #include <iostream>
+#include <string>
+#include <variant>
+#include <vector>
 
 using namespace df0;
 
@@ -211,4 +216,232 @@ TEST(XmlTests, CDataHandling)
     xml::reader reader(xml);
     auto root = xml::root_element(reader);
     EXPECT_EQ(element_text(root), "<escaped>");
+}
+
+TEST(XmlTests, RootElementMissing)
+{
+    std::string xml = "no root";
+    xml::reader reader(xml);
+
+    EXPECT_THROW(xml::root_element(reader), df0::errors::base);
+}
+
+TEST(XmlTests, PrefixedAttributeLocalName)
+{
+    std::string xml = R"(
+        <root xmlns:r="urn:test">
+            <item r:id="42" xlink:href="http://example.com"/>
+        </root>
+    )";
+
+    xml::reader reader(xml);
+    for (auto node : xml::children(xml::root_element(reader)))
+    {
+        if (node.name() == "item")
+        {
+            EXPECT_EQ(*xml::attribute_value<int>(node, "id"), 42);
+
+            auto href = xml::attribute_value(node, "href");
+            ASSERT_TRUE(href.has_value());
+            EXPECT_EQ(*href, "http://example.com");
+
+            bool found_full_r_id = false;
+            for (auto attr : xml::attributes(node))
+            {
+                if (attr.full_name() == "r:id")
+                    found_full_r_id = true;
+                if (attr.name() == "id")
+                    EXPECT_EQ(attr.full_name(), "r:id");
+            }
+            EXPECT_TRUE(found_full_r_id);
+        }
+    }
+}
+
+class event_collector
+{
+public:
+    using event_t = std::variant<
+        xml::begin_element,
+        xml::end_element,
+        xml::text,
+        xml::cdata,
+        xml::comment,
+        xml::processing_instruction,
+        xml::xml_declaration,
+        xml::doctype>;
+
+    void operator()(const xml::begin_element& e) { events.push_back(e); }
+    void operator()(const xml::end_element& e)   { events.push_back(e); }
+    void operator()(const xml::text& e)          { events.push_back(e); }
+    void operator()(const xml::cdata& e)         { events.push_back(e); }
+    void operator()(const xml::comment& e)       { events.push_back(e); }
+    void operator()(const xml::processing_instruction& e) { events.push_back(e); }
+    void operator()(const xml::xml_declaration& e)        { events.push_back(e); }
+    void operator()(const xml::doctype& e)                { events.push_back(e); }
+
+    std::vector<event_t> events;
+};
+
+TEST(XmlCursorTests, EmitsBeginTextEnd)
+{
+    std::string xml = "<root>hello</root>";
+    xml::cursor cursor{xml};
+
+    event_collector collector;
+    EXPECT_EQ(cursor.next(collector), df0::stream::step_result::progress);
+    EXPECT_EQ(cursor.next(collector), df0::stream::step_result::progress);
+    EXPECT_EQ(cursor.next(collector), df0::stream::step_result::progress);
+
+    ASSERT_EQ(collector.events.size(), 3);
+    EXPECT_TRUE(std::holds_alternative<xml::begin_element>(collector.events[0]));
+    EXPECT_TRUE(std::holds_alternative<xml::text>(collector.events[1]));
+    EXPECT_TRUE(std::holds_alternative<xml::end_element>(collector.events[2]));
+    EXPECT_EQ(std::get<xml::text>(collector.events[1]).content, "hello");
+
+    EXPECT_EQ(cursor.next(collector), df0::stream::step_result::done);
+}
+
+TEST(XmlCursorTests, StrictRejectsUnclosedRoot)
+{
+    std::string xml = "<root>";
+    xml::cursor cursor{xml, xml::reader_blanks::keep,
+                       xml::reader_policy::strict};
+
+    event_collector collector;
+    EXPECT_EQ(cursor.next(collector), df0::stream::step_result::progress); // begin root
+
+    EXPECT_EQ(cursor.next(collector), df0::stream::step_result::error);
+    EXPECT_TRUE(cursor.parse_exception() != nullptr);
+}
+
+TEST(XmlCursorTests, StrictRejectsMismatchedClosingTag)
+{
+    std::string xml = "<root><a></b></root>";
+    xml::cursor cursor{xml, xml::reader_blanks::keep,
+                       xml::reader_policy::strict};
+
+    event_collector collector;
+
+    bool saw_error = false;
+    while (true)
+    {
+        auto rc = cursor.next(collector);
+        if (rc == df0::stream::step_result::error)
+        {
+            saw_error = true;
+            break;
+        }
+        if (rc == df0::stream::step_result::done)
+            break;
+    }
+
+    EXPECT_TRUE(saw_error);
+    EXPECT_TRUE(cursor.parse_exception() != nullptr);
+}
+
+TEST(XmlCursorTests, StrictRejectsExcessDepth)
+{
+    // The exact depth limit is an implementation detail; build well past
+    // it and confirm strict mode rejects the input rather than recursing
+    // without bound.
+    std::string xml;
+    for (int i = 0; i < 200; ++i)
+        xml += "<a>";
+    for (int i = 0; i < 200; ++i)
+        xml += "</a>";
+
+    xml::cursor cursor{xml, xml::reader_blanks::keep,
+                       xml::reader_policy::strict};
+
+    event_collector collector;
+
+    bool saw_error = false;
+    while (true)
+    {
+        auto rc = cursor.next(collector);
+        if (rc == df0::stream::step_result::error)
+        {
+            saw_error = true;
+            break;
+        }
+        if (rc == df0::stream::step_result::done)
+            break;
+    }
+
+    EXPECT_TRUE(saw_error);
+    EXPECT_TRUE(cursor.parse_exception() != nullptr);
+}
+
+TEST(XmlCursorTests, LenientClosesUnclosedElementsAtEof)
+{
+    std::string xml = "<root><item>value</item><item>value2</item>";
+    xml::cursor cursor{xml, xml::reader_blanks::keep,
+                       xml::reader_policy::lenient};
+
+    event_collector collector;
+    std::size_t end_count = 0;
+
+    while (true)
+    {
+        auto rc = cursor.next(collector);
+        if (rc == df0::stream::step_result::done)
+            break;
+        ASSERT_EQ(rc, df0::stream::step_result::progress);
+    }
+
+    for (const auto& e : collector.events)
+    {
+        if (std::holds_alternative<xml::end_element>(e))
+            ++end_count;
+    }
+
+    EXPECT_EQ(end_count, 3); // item, item, root
+}
+
+TEST(XmlCursorTests, LenientSkipsMismatchedClosingTag)
+{
+    std::string xml = "<root><a></b></root>";
+    xml::cursor cursor{xml, xml::reader_blanks::keep,
+                       xml::reader_policy::lenient};
+
+    event_collector collector;
+    bool saw_done = false;
+
+    while (true)
+    {
+        auto rc = cursor.next(collector);
+        if (rc == df0::stream::step_result::done)
+        {
+            saw_done = true;
+            break;
+        }
+        ASSERT_EQ(rc, df0::stream::step_result::progress);
+    }
+
+    EXPECT_TRUE(saw_done);
+    EXPECT_TRUE(cursor.parse_exception() == nullptr);
+}
+
+TEST(XmlCursorTests, EmitsCommentAndProcessingInstruction)
+{
+    std::string xml = "<?xml version='1.0'?><!--header--><root><?go fast?></root>";
+
+    xml::cursor cursor{xml};
+    event_collector collector;
+
+    while (true)
+    {
+        auto rc = cursor.next(collector);
+        if (rc == df0::stream::step_result::done)
+            break;
+        EXPECT_EQ(rc, df0::stream::step_result::progress);
+    }
+
+    EXPECT_TRUE(std::any_of(collector.events.begin(), collector.events.end(),
+        [](const auto& e) { return std::holds_alternative<xml::comment>(e); }));
+    EXPECT_TRUE(std::any_of(collector.events.begin(), collector.events.end(),
+        [](const auto& e) { return std::holds_alternative<xml::xml_declaration>(e); }));
+    EXPECT_TRUE(std::any_of(collector.events.begin(), collector.events.end(),
+        [](const auto& e) { return std::holds_alternative<xml::processing_instruction>(e); }));
 }
