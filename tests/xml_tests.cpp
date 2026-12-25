@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <iostream>
 #include <string>
+#include <type_traits>
 #include <variant>
 #include <vector>
 
@@ -460,4 +461,170 @@ TEST(XmlCursorTests, EmitsCommentAndProcessingInstruction)
         [](const auto& e) { return std::holds_alternative<xml::xml_declaration>(e); }));
     EXPECT_TRUE(std::any_of(collector.events.begin(), collector.events.end(),
         [](const auto& e) { return std::holds_alternative<xml::processing_instruction>(e); }));
+}
+
+TEST(XmlTests, DirectElementConversion)
+{
+    // Verifies the convert_impl overload on node_ref that materializes
+    // descendant text and converts it directly to a target value.
+    std::string xml = "<root><item>123.45</item></root>";
+    xml::reader reader(xml);
+    auto root = xml::root_element(reader);
+    auto item = *xml::children(root).begin();
+    EXPECT_DOUBLE_EQ(convert::to<double>(item), 123.45);
+}
+
+TEST(XmlCursorTests, NumericCharacterReferences)
+{
+    // Decimal and hex numeric character references must be decoded
+    // into UTF-8 by the cursor's text emitter.
+    std::string xml = "<root>&#65;&#x1F600;</root>";
+    xml::cursor cursor{xml, xml::reader_blanks::keep};
+
+    std::string collected_text;
+    while (true)
+    {
+        auto rc = cursor.next([&](auto&& event) {
+            using T = std::decay_t<decltype(event)>;
+            if constexpr (std::is_same_v<T, xml::text>)
+                collected_text.append(event.content);
+        });
+        if (rc == df0::stream::step_result::done)
+            break;
+        ASSERT_EQ(rc, df0::stream::step_result::progress);
+    }
+
+    // "&#65;" is 'A' and "&#x1F600;" is U+1F600 encoded as 4 UTF-8 bytes.
+    EXPECT_EQ(collected_text, "A\xF0\x9F\x98\x80");
+}
+
+TEST(XmlCursorTests, Utf8Names)
+{
+    // Non-ASCII element and attribute names (allowed by is_xml_name_start
+    // and is_attr_name_char via the >= 0x80 byte branch).
+    std::string xml = "<caf\xC3\xA9 t\xC3\xA9st=\"v\">body</caf\xC3\xA9>";
+    xml::cursor cursor{xml, xml::reader_blanks::keep};
+
+    std::string element_name;
+    std::string element_full_name;
+    std::string collected_text;
+
+    while (true)
+    {
+        auto rc = cursor.next([&](auto&& event) {
+            using T = std::decay_t<decltype(event)>;
+            if constexpr (std::is_same_v<T, xml::begin_element>)
+            {
+                element_name = std::string{event.name};
+                element_full_name = std::string{event.full_name};
+            }
+            else if constexpr (std::is_same_v<T, xml::text>)
+            {
+                collected_text.append(event.content);
+            }
+        });
+        if (rc == df0::stream::step_result::done)
+            break;
+        ASSERT_EQ(rc, df0::stream::step_result::progress);
+    }
+
+    EXPECT_EQ(element_name, "caf\xC3\xA9");
+    EXPECT_EQ(element_full_name, "caf\xC3\xA9");
+    EXPECT_EQ(collected_text, "body");
+}
+
+TEST(XmlCursorTests, StrictRejectsMalformedAttributeSyntax)
+{
+    // Missing quotes around attribute value must fail strict validation.
+    std::string xml = "<root a=1/>";
+    xml::cursor cursor{xml, xml::reader_blanks::keep, xml::reader_policy::strict};
+
+    bool saw_error = false;
+    while (true)
+    {
+        auto rc = cursor.next([](auto&&) {});
+        if (rc == df0::stream::step_result::error)
+        {
+            saw_error = true;
+            break;
+        }
+        if (rc == df0::stream::step_result::done)
+            break;
+    }
+
+    EXPECT_TRUE(saw_error);
+    EXPECT_TRUE(cursor.parse_exception() != nullptr);
+}
+
+TEST(XmlCursorTests, StrictRejectsTrailingTextAfterRoot)
+{
+    std::string xml = "<a/>tail";
+    xml::cursor cursor{xml, xml::reader_blanks::keep, xml::reader_policy::strict};
+
+    int progress_count = 0;
+    bool saw_error = false;
+    while (true)
+    {
+        auto rc = cursor.next([](auto&&) {});
+        if (rc == df0::stream::step_result::error)
+        {
+            saw_error = true;
+            break;
+        }
+        if (rc == df0::stream::step_result::done)
+            break;
+        ASSERT_EQ(rc, df0::stream::step_result::progress);
+        ++progress_count;
+    }
+
+    EXPECT_TRUE(saw_error);
+    EXPECT_EQ(progress_count, 2); // begin <a>, end <a>
+    EXPECT_TRUE(cursor.parse_exception() != nullptr);
+}
+
+TEST(XmlCursorTests, StrictRejectsMultipleTopLevelElements)
+{
+    std::string xml = "<a/><b/>";
+    xml::cursor cursor{xml, xml::reader_blanks::keep, xml::reader_policy::strict};
+
+    int progress_count = 0;
+    bool saw_error = false;
+    while (true)
+    {
+        auto rc = cursor.next([](auto&&) {});
+        if (rc == df0::stream::step_result::error)
+        {
+            saw_error = true;
+            break;
+        }
+        if (rc == df0::stream::step_result::done)
+            break;
+        ASSERT_EQ(rc, df0::stream::step_result::progress);
+        ++progress_count;
+    }
+
+    EXPECT_TRUE(saw_error);
+    EXPECT_EQ(progress_count, 2); // begin <a>, end <a>
+    EXPECT_TRUE(cursor.parse_exception() != nullptr);
+}
+
+TEST(XmlCursorTests, LenientIgnoresTrailingTextAfterRoot)
+{
+    std::string xml = "<a/>tail";
+    xml::cursor cursor{xml, xml::reader_blanks::keep, xml::reader_policy::lenient};
+
+    bool saw_done = false;
+    while (true)
+    {
+        auto rc = cursor.next([](auto&&) {});
+        if (rc == df0::stream::step_result::done)
+        {
+            saw_done = true;
+            break;
+        }
+        ASSERT_EQ(rc, df0::stream::step_result::progress);
+    }
+
+    EXPECT_TRUE(saw_done);
+    EXPECT_TRUE(cursor.parse_exception() == nullptr);
 }
