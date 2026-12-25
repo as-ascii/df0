@@ -21,6 +21,7 @@
 #include "../../../pipeline/element_base.hpp"
 #include "../../../serialization_message.h" // IWYU pragma: keep
 #include "../../../xml_children.h"
+#include "../../../xml_root_element.h"
 #include "../../reader.h"
 #include <concepts>
 #include <exception>
@@ -137,7 +138,8 @@ continuation parser<safety_level, auditor_type>::operator()(
 	{
 		emit_message(document::document{});
 		xml::reader<safety_level> reader(data.string_view());
-		xml::detail::parse_xml_data_into_messages(auditor(), emit_message, children(reader, auditor()));
+		auto root = xml::root_element(reader);
+		xml::detail::parse_xml_data_into_messages(auditor(), emit_message, children(root, auditor()));
 		emit_message(document::close_document{});
 	}
 	catch (const std::exception& e)
