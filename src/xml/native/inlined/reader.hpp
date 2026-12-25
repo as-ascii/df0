@@ -111,6 +111,12 @@ inline bool is_blank_text(std::string_view s) noexcept
 	return true;
 }
 
+inline constexpr std::string_view amp_lit   = "&";
+inline constexpr std::string_view lt_lit    = "<";
+inline constexpr std::string_view gt_lit    = ">";
+inline constexpr std::string_view quot_lit  = "\"";
+inline constexpr std::string_view apos_lit  = "'";
+
 } // namespace detail
 
 /**
@@ -256,6 +262,11 @@ private:
 	};
 	std::array<open_name, xml_max_depth> m_open_names{};
 
+	bool m_in_text = false;
+	std::size_t m_text_start = 0;
+	std::size_t m_text_end = 0;
+	std::size_t m_text_pos = 0;
+
 	iterator_state m_state;
 
 	void skip_ws()
@@ -289,7 +300,11 @@ private:
 			throw DF0_MAKE_ERROR("Malformed XML", errors::uninterpretable_data{});
 		}
 		m_at_end = true;
+		m_in_text = false;
 	}
+
+	template<typename Receiver>
+	bool try_emit_text_chunk(Receiver&& receiver);
 
 	template<typename Receiver>
 	df0::stream::step_result next_impl(Receiver&& receiver);
@@ -297,6 +312,73 @@ private:
 	template<typename Event>
 	void store_event(Event&& event);
 };
+
+template<concepts::xml_source Source, safety_policy safety_level, std::size_t max_attribute_size>
+template<typename Receiver>
+bool cursor<Source, safety_level, max_attribute_size>::try_emit_text_chunk(
+	Receiver&& receiver)
+{
+	if (!m_in_text || m_text_pos >= m_text_end)
+	{
+		m_in_text = false;
+		return false;
+	}
+
+	const std::size_t amp = m_xml.find('&', m_text_pos);
+
+	if (amp == std::string_view::npos || amp >= m_text_end)
+	{
+		receiver(xml::text{
+			m_xml.substr(m_text_pos, m_text_end - m_text_pos),
+			m_depth + 1});
+
+		m_in_text = false;
+		return true;
+	}
+
+	if (amp > m_text_pos)
+	{
+		receiver(xml::text{
+			m_xml.substr(m_text_pos, amp - m_text_pos),
+			m_depth + 1});
+
+		m_text_pos = amp;
+		return true;
+	}
+
+	const std::size_t semi = m_xml.find(';', amp + 1);
+
+	if (semi == std::string_view::npos || semi >= m_text_end)
+	{
+		receiver(xml::text{
+			m_xml.substr(m_text_pos, m_text_end - m_text_pos),
+			m_depth + 1});
+
+		m_in_text = false;
+		return true;
+	}
+
+	const std::string_view entity = m_xml.substr(amp, semi - amp + 1);
+
+	std::string_view decoded;
+
+	if (entity == "&amp;")
+		decoded = detail::amp_lit;
+	else if (entity == "&lt;")
+		decoded = detail::lt_lit;
+	else if (entity == "&gt;")
+		decoded = detail::gt_lit;
+	else if (entity == "&quot;")
+		decoded = detail::quot_lit;
+	else if (entity == "&apos;")
+		decoded = detail::apos_lit;
+	else
+		decoded = entity; // Unknown entity: preserve the raw source sequence.
+
+	receiver(xml::text{decoded, m_depth + 1});
+	m_text_pos = semi + 1;
+	return true;
+}
 
 template<concepts::xml_source Source, safety_policy safety_level, std::size_t max_attribute_size>
 template<typename Receiver>
@@ -309,6 +391,14 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 		m_pending_end = false;
 		receiver(xml::end_element{m_pending_end_name, m_pending_end_full_name, d});
 		return df0::stream::step_result::progress;
+	}
+
+	if (m_in_text)
+	{
+		if (try_emit_text_chunk(receiver))
+			return df0::stream::step_result::progress;
+
+		// No chunk remained. Fall through to normal XML scanning.
 	}
 
 	if (m_at_end)
@@ -549,10 +639,28 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 				m_pos++;
 			const std::size_t end = m_pos;
 			const std::string_view content = m_xml.substr(start, end - start);
+
 			if (m_ignore_blanks && detail::is_blank_text(content))
 				continue;
-			receiver(xml::text{content, m_depth + 1});
-			return df0::stream::step_result::progress;
+
+			const bool has_entity =
+				content.find('&') != std::string_view::npos;
+
+			if (!has_entity)
+			{
+				receiver(xml::text{content, m_depth + 1});
+				return df0::stream::step_result::progress;
+			}
+
+			m_in_text = true;
+			m_text_start = start;
+			m_text_end = end;
+			m_text_pos = start;
+
+			if (try_emit_text_chunk(receiver))
+				return df0::stream::step_result::progress;
+
+			continue;
 		}
 	}
 
@@ -599,6 +707,7 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next(
 	{
 		m_at_end = true;
 		m_pending_end = false;
+		m_in_text = false;
 		m_parse_exception = std::current_exception();
 		return df0::stream::step_result::error;
 	}

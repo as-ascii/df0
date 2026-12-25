@@ -37,7 +37,15 @@ struct end_element
 	int depth = 0;
 };
 
-/** @brief Event emitted for character data between tags. */
+/**
+ * @brief Event emitted for character data between tags.
+ *
+ * @note A logical XML text run may be emitted as multiple `text` events.
+ *       Predefined XML entities (`&amp;`, `&lt;`, `&gt;`, `&quot;`,
+ *       `&apos;`) are decoded and may be delivered as separate events.
+ *       Receivers must concatenate consecutive `text` events when a
+ *       single logical text value is required.
+ */
 struct text
 {
 	std::string_view content;
