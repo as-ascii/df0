@@ -24,6 +24,7 @@
 #include "ranged.h"
 #include "convert_base.h"
 #include <optional>
+#include <string>
 #include <string_view>
 
 namespace df0::xml
@@ -63,10 +64,26 @@ public:
     reader<safety_level>* reader_pointer() const noexcept { return m_reader; }
     /// Returns the traversal state owned by the reader.
     iterator_state& state() const noexcept { return m_reader->state(); }
+    /// @brief Transitional convenience: materializes descendant text.
+    std::string string_value() const;
 
 private:
     reader<safety_level>* m_reader;
 };
+
+template<safety_policy safety_level>
+std::string node_ref<safety_level>::string_value() const
+{
+    std::string result;
+
+    for (auto c : descendants(*this))
+    {
+        if (c.type() == node_type::text || c.type() == node_type::cdata)
+            result.append(c.content());
+    }
+
+    return result;
+}
 
 /**
  * @brief Conversion implementation to convert a `node_ref` to another type `T`.
@@ -78,7 +95,7 @@ template<typename T, safety_policy safety_level>
 requires convert::conversion_implementation_exists<T, std::string_view>
 std::optional<T> convert_impl(const node_ref<safety_level>& node, convert::dest_type_tag<T>) noexcept
 {
-    return convert::try_to<T>(node.content());
+    return convert::try_to<T>(node.string_value());
 }
 
 }

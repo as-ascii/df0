@@ -44,31 +44,59 @@ template<safety_policy safety_level, typename auditor_type>
 void parse_xml_data_into_messages(
 	audit::auditor_ref<auditor_type> auditor,
 	const message_callbacks& emit_message,
+	xml::children_view<safety_level, auditor_type> view);
+
+template<safety_policy safety_level, typename auditor_type>
+void parse_xml_node_into_messages(
+	audit::auditor_ref<auditor_type> auditor,
+	const message_callbacks& emit_message,
+	xml::node_ref<safety_level> node)
+{
+	audit::scope audit_scope{auditor, audit::no_context};
+
+	const std::string_view tag_name = node.name();
+	const std::string_view full_tag_name = node.full_name();
+
+	if (tag_name == "#text")
+	{
+		const std::string_view text = node.content();
+		if (!text.empty())
+			emit_message(document::text{std::string{text}});
+		return;
+	}
+
+	if (tag_name == "style" ||
+		full_tag_name == "o:DocumentProperties" ||
+		full_tag_name == "o:CustomDocumentProperties" ||
+		full_tag_name == "w:binData")
+	{
+		return;
+	}
+
+	if (full_tag_name == "w:p")
+		emit_message(document::paragraph{});
+
+	parse_xml_data_into_messages(
+		auditor,
+		emit_message,
+		children(node, auditor));
+
+	if (full_tag_name == "w:p")
+		emit_message(document::close_paragraph{});
+	else if (full_tag_name == "w:tab")
+		emit_message(document::text{"\t"});
+}
+
+template<safety_policy safety_level, typename auditor_type>
+void parse_xml_data_into_messages(
+	audit::auditor_ref<auditor_type> auditor,
+	const message_callbacks& emit_message,
 	xml::children_view<safety_level, auditor_type> view)
 {
 	audit::scope audit_scope{auditor, audit::no_context};
+
 	for (auto node: view)
-	{
-		std::string_view tag_name = node.name();
-		std::string_view full_tag_name = node.full_name();
-		if (tag_name == "#text")
-		{
-			std::string_view text = node.content();
-			if (!text.empty())
-				emit_message(document::text{ std::string{text} });
-		}
-		else if (tag_name != "style" && full_tag_name != "o:DocumentProperties" &&
-			full_tag_name != "o:CustomDocumentProperties" && full_tag_name != "w:binData")
-		{
-			if (full_tag_name == "w:p")
-				emit_message(document::paragraph{});
-			parse_xml_data_into_messages(auditor, emit_message, children(node, auditor));
-			if (full_tag_name == "w:p")
-				emit_message(document::close_paragraph{});
-			else if (full_tag_name == "w:tab")
-				emit_message(document::text{"\t"});
-		}
-	}
+		parse_xml_node_into_messages(auditor, emit_message, node);
 }
 
 } // namespace xml::detail
@@ -139,7 +167,8 @@ continuation parser<safety_level, auditor_type>::operator()(
 		emit_message(document::document{});
 		xml::reader<safety_level> reader(data.string_view());
 		auto root = xml::root_element(reader);
-		xml::detail::parse_xml_data_into_messages(auditor(), emit_message, children(root, auditor()));
+		xml::detail::parse_xml_node_into_messages(
+			auditor(), emit_message, root);
 		emit_message(document::close_document{});
 	}
 	catch (const std::exception& e)

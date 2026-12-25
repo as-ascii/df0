@@ -28,12 +28,22 @@ inline bool is_attr_ws(char c) noexcept
 
 inline bool is_attr_name_start(char c) noexcept
 {
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+	if (static_cast<unsigned char>(c) >= 0x80)
+		return true;
+
+	return (c >= 'a' && c <= 'z') ||
+	       (c >= 'A' && c <= 'Z') ||
+	       c == '_';
 }
 
 inline bool is_attr_name_char(char c) noexcept
 {
-	return is_attr_name_start(c) || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == ':';
+	if (static_cast<unsigned char>(c) >= 0x80)
+		return true;
+
+	return is_attr_name_start(c) ||
+	       (c >= '0' && c <= '9') ||
+	       c == '-' || c == '.' || c == ':';
 }
 
 /**

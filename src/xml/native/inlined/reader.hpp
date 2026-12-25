@@ -15,6 +15,7 @@
 #include "../../../make_error.h"
 #include "../../../ranged.h"
 #include "../../../stream/step_result.hpp"
+#include "../../../xml_attribute_ref.h"
 #include "../../../xml_iterator_state.h"
 #include "../../concepts/xml_source.hpp"
 #include "../../event.hpp"
@@ -90,12 +91,22 @@ namespace detail
 
 inline bool is_xml_name_start(char c) noexcept
 {
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+	if (static_cast<unsigned char>(c) >= 0x80)
+		return true;
+
+	return (c >= 'a' && c <= 'z') ||
+	       (c >= 'A' && c <= 'Z') ||
+	       c == '_';
 }
 
 inline bool is_xml_name_char(char c) noexcept
 {
-	return is_xml_name_start(c) || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == ':';
+	if (static_cast<unsigned char>(c) >= 0x80)
+		return true;
+
+	return is_xml_name_start(c) ||
+	       (c >= '0' && c <= '9') ||
+	       c == '-' || c == '.' || c == ':';
 }
 
 inline bool is_xml_ws(char c) noexcept
@@ -109,6 +120,37 @@ inline bool is_blank_text(std::string_view s) noexcept
 		if (!is_xml_ws(c))
 			return false;
 	return true;
+}
+
+inline std::size_t encode_utf8(char32_t cp, char (&out)[4]) noexcept
+{
+	if (cp <= 0x7F)
+	{
+		out[0] = static_cast<char>(cp);
+		return 1;
+	}
+	if (cp <= 0x7FF)
+	{
+		out[0] = static_cast<char>(0xC0 | (cp >> 6));
+		out[1] = static_cast<char>(0x80 | (cp & 0x3F));
+		return 2;
+	}
+	if (cp <= 0xFFFF)
+	{
+		out[0] = static_cast<char>(0xE0 | (cp >> 12));
+		out[1] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+		out[2] = static_cast<char>(0x80 | (cp & 0x3F));
+		return 3;
+	}
+	if (cp <= 0x10FFFF)
+	{
+		out[0] = static_cast<char>(0xF0 | (cp >> 18));
+		out[1] = static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+		out[2] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+		out[3] = static_cast<char>(0x80 | (cp & 0x3F));
+		return 4;
+	}
+	return 0;
 }
 
 inline constexpr std::string_view amp_lit   = "&";
@@ -144,6 +186,10 @@ inline constexpr std::string_view apos_lit  = "'";
  * @note Range views (`children`, `descendants`, `nodes`, `attributes`)
  *       are in-memory adapters valid only for contiguous, synchronous
  *       XML sources. The primary API is `next(receiver)`.
+ * @note This cursor is single-pass and non-copyable, including
+ *       non-copyable/non-movable, because it may own its source while
+ *       node/attribute views refer into that source
+ *       (`[MEM-COPY-ZERO_DEFAULT]`).
  */
 template<
 	concepts::xml_source Source = std::string_view,
@@ -168,6 +214,11 @@ public:
 		  m_policy(parse_policy)
 	{
 	}
+
+	cursor(const cursor&) = delete;
+	cursor& operator=(const cursor&) = delete;
+	cursor(cursor&&) = delete;
+	cursor& operator=(cursor&&) = delete;
 
 	/**
 	 * @brief Advances the reader to the next event using the pull-driven cursor model.
@@ -257,8 +308,8 @@ private:
 
 	struct open_name
 	{
-		std::uint32_t offset = 0;
-		std::uint32_t length = 0;
+		std::size_t offset = 0;
+		std::size_t length = 0;
 	};
 	std::array<open_name, xml_max_depth> m_open_names{};
 	std::array<bool, xml_max_depth> m_has_child_content{};
@@ -269,6 +320,10 @@ private:
 	std::size_t m_text_pos = 0;
 
 	iterator_state m_state;
+
+	std::array<char, 4> m_numeric_ref_buf{};
+	bool m_root_started = false;
+	bool m_root_closed = false;
 
 	void skip_ws()
 	{
@@ -300,7 +355,9 @@ private:
 		{
 			throw DF0_MAKE_ERROR("Malformed XML", errors::uninterpretable_data{});
 		}
-		m_at_end = true;
+
+		// Lenient: stop scanning and let EOF recovery close open elements.
+		m_pos = m_xml.size();
 		m_in_text = false;
 	}
 
@@ -363,7 +420,84 @@ bool cursor<Source, safety_level, max_attribute_size>::try_emit_text_chunk(
 
 	std::string_view decoded;
 
-	if (entity == "&amp;")
+	if (entity.size() > 3 && entity[1] == '#' &&
+	    entity[2] != 'x' && entity[2] != 'X')
+	{
+		const auto digits = entity.substr(2, entity.size() - 3);
+		char32_t cp = 0;
+		bool valid = !digits.empty();
+
+		for (char c : digits)
+		{
+			if (c < '0' || c > '9')
+			{
+				valid = false;
+				break;
+			}
+			cp = cp * 10 + static_cast<char32_t>(c - '0');
+			if (cp > 0x10FFFF)
+			{
+				valid = false;
+				break;
+			}
+		}
+
+		if (valid)
+		{
+			const auto len = detail::encode_utf8(cp, m_numeric_ref_buf);
+			decoded = std::string_view{
+				m_numeric_ref_buf.data(),
+				len};
+		}
+		else
+		{
+			decoded = entity;
+		}
+	}
+	else if (entity.size() > 4 &&
+	         entity[1] == '#' &&
+	         (entity[2] == 'x' || entity[2] == 'X'))
+	{
+		const auto digits = entity.substr(3, entity.size() - 4);
+		char32_t cp = 0;
+		bool valid = !digits.empty();
+
+		for (char c : digits)
+		{
+			const auto hex_value = [](char h) -> int {
+				if (h >= '0' && h <= '9') return h - '0';
+				if (h >= 'a' && h <= 'f') return h - 'a' + 10;
+				if (h >= 'A' && h <= 'F') return h - 'A' + 10;
+				return -1;
+			}(c);
+
+			if (hex_value < 0)
+			{
+				valid = false;
+				break;
+			}
+
+			cp = cp * 16 + static_cast<char32_t>(hex_value);
+			if (cp > 0x10FFFF)
+			{
+				valid = false;
+				break;
+			}
+		}
+
+		if (valid)
+		{
+			const auto len = detail::encode_utf8(cp, m_numeric_ref_buf);
+			decoded = std::string_view{
+				m_numeric_ref_buf.data(),
+				len};
+		}
+		else
+		{
+			decoded = entity;
+		}
+	}
+	else if (entity == "&amp;")
 		decoded = detail::amp_lit;
 	else if (entity == "&lt;")
 		decoded = detail::lt_lit;
@@ -388,7 +522,10 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 	if (m_pending_end)
 	{
 		const int d = m_depth;
+		const int closed_depth = m_depth;
 		m_depth--;
+		if (closed_depth == 0)
+			m_root_closed = true;
 		m_pending_end = false;
 		receiver(xml::end_element{m_pending_end_name, m_pending_end_full_name, d});
 		return df0::stream::step_result::progress;
@@ -458,11 +595,51 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 					return df0::stream::step_result::progress;
 				}
 				// DOCTYPE or other <! ... >
-				const std::size_t dend = m_xml.find('>', m_pos);
+				std::size_t dend = m_xml.find('>', m_pos);
 				if (dend == std::string_view::npos)
 				{
 					malformed();
 					continue;
+				}
+				if (m_xml.substr(m_pos + 2, 7) == "DOCTYPE")
+				{
+					const std::size_t bracket = m_xml.find('[', m_pos);
+					if (bracket != std::string_view::npos && bracket < dend)
+					{
+						int bracket_depth = 1;
+						char dq = 0;
+						std::size_t i = bracket + 1;
+						while (i < m_xml.size())
+						{
+							const char c = m_xml[i];
+							if (dq != 0)
+							{
+								if (c == dq)
+									dq = 0;
+							}
+							else if (c == '"' || c == '\'')
+							{
+								dq = c;
+							}
+							else if (c == '[')
+							{
+								++bracket_depth;
+							}
+							else if (c == ']')
+							{
+								--bracket_depth;
+								if (bracket_depth == 0)
+								{
+									const std::size_t close =
+										m_xml.find('>', i + 1);
+									if (close != std::string_view::npos)
+										dend = close;
+									break;
+								}
+							}
+							++i;
+						}
+					}
 				}
 				m_pos = dend + 1;
 				if (m_depth >= 0)
@@ -521,28 +698,41 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 				{
 					if (m_policy == reader_policy::strict)
 					{
-						throw DF0_MAKE_ERROR("Unexpected closing tag",
-						                     errors::uninterpretable_data{});
+						throw DF0_MAKE_ERROR(
+							"Unexpected closing tag",
+							errors::uninterpretable_data{});
 					}
-					// lenient: skip and continue
+
+					// lenient: skip stray closing tag
 					continue;
 				}
 
-				if (m_policy == reader_policy::strict)
+				const auto& expected_open = m_open_names[m_depth];
+				const std::string_view expected_name =
+					m_xml.substr(expected_open.offset, expected_open.length);
+
+				if (expected_name != tag_name)
 				{
-					const auto& expected = m_open_names[m_depth];
-					const std::string_view expected_name = m_xml.substr(expected.offset, expected.length);
-					if (expected_name != tag_name)
+					if (m_policy == reader_policy::strict)
 					{
-						throw DF0_MAKE_ERROR("Mismatched closing tag",
-						                     errors::uninterpretable_data{});
+						throw DF0_MAKE_ERROR(
+							"Mismatched closing tag",
+							errors::uninterpretable_data{});
 					}
+
+					// lenient: ignore mismatched closing tag,
+					// do not change the open-element stack
+					continue;
 				}
 
+				// matching tag: close normally
 				std::string_view local_name;
 				split_name(tag_name, local_name);
+				const int closed_depth = m_depth;
 				const int d = m_depth;
 				m_depth--;
+				if (closed_depth == 0)
+					m_root_closed = true;
 				receiver(xml::end_element{local_name, tag_name, d});
 				return df0::stream::step_result::progress;
 			}
@@ -616,13 +806,32 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 				continue;
 			}
 
+			if (m_depth == -1)
+			{
+				if (m_root_started || m_root_closed)
+				{
+					if (m_policy == reader_policy::strict)
+					{
+						throw DF0_MAKE_ERROR(
+							"Multiple document elements",
+							errors::uninterpretable_data{});
+					}
+
+					// lenient: skip additional top-level elements
+					m_pos = true_end;
+					continue;
+				}
+
+				m_root_started = true;
+			}
+
 			m_pos = true_end;
 			if (m_depth >= 0)
 				m_has_child_content[m_depth] = true;
 			m_depth++;
 
-			m_open_names[m_depth].offset = static_cast<std::uint32_t>(name_start_in_xml);
-			m_open_names[m_depth].length = static_cast<std::uint32_t>(full_name.size());
+			m_open_names[m_depth].offset = name_start_in_xml;
+			m_open_names[m_depth].length = full_name.size();
 			m_has_child_content[m_depth] = false;
 
 			std::string_view local_name;
@@ -635,10 +844,32 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 				m_pending_end_full_name = full_name;
 			}
 
+			const std::string_view attributes_slice =
+				m_xml.substr(attr_start, attr_end - attr_start);
+
+			if (m_policy == reader_policy::strict)
+			{
+				std::size_t attr_pos = 0;
+
+				while (attr_pos < attributes_slice.size())
+				{
+					std::string_view attr_name;
+					std::string_view attr_value;
+
+					if (!df0::xml::detail::parse_attribute_at(
+							attributes_slice, attr_pos, attr_name, attr_value))
+					{
+						throw DF0_MAKE_ERROR(
+							"Malformed XML attribute syntax",
+							errors::uninterpretable_data{});
+					}
+				}
+			}
+
 			receiver(xml::begin_element{
 				local_name,
 				full_name,
-				m_xml.substr(attr_start, attr_end - attr_start),
+				attributes_slice,
 				m_depth
 			});
 			return df0::stream::step_result::progress;
@@ -651,6 +882,21 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 				m_pos++;
 			const std::size_t end = m_pos;
 			const std::string_view content = m_xml.substr(start, end - start);
+
+			if (m_depth < 0)
+			{
+				if (!content.empty() &&
+				    m_policy == reader_policy::strict &&
+				    !detail::is_blank_text(content))
+				{
+					throw DF0_MAKE_ERROR(
+						"Text outside document element",
+						errors::uninterpretable_data{});
+				}
+
+				// Lenient: trailing or leading non-element text is ignored.
+				continue;
+			}
 
 			if (m_ignore_blanks && detail::is_blank_text(content))
 			{

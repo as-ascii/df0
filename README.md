@@ -610,8 +610,8 @@ Parse XML using modern C++20 API:
         auto price_node = std::ranges::find_if(children, [](auto n) { return n.name() == "price"; });
 
         // Convert node text content to double
-        double price = convert::to<double>(collect_text(*price_node));
         auto currency = xml::attribute_value(*price_node, "currency").value_or("USD");
+        double price = convert::to<double>(collect_text(*price_node));
         enforce(currency == "USD", "currency"_v = currency);
 
         if (id == 101) enforce(price > 699 && price < 700, "price");
