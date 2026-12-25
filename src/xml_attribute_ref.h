@@ -111,19 +111,35 @@ class attribute_ref
   attribute_ref() = default;
 
   /**
-   * @brief Constructs a value reference from parsed name and value views.
-   * @param name  The attribute name.
+   * @brief Constructs a value reference from a parsed full attribute name.
+   *
+   * The input @p name is the qualified name as it appears in the source
+   * (for example `r:id` or `xlink:href`). The constructor stores it in
+   * full and derives the local name, so `name()` and `full_name()` stay
+   * consistent with the element API: `name()` is the local name and
+   * `full_name()` is the qualified name.
+   *
+   * @param name  The qualified attribute name, including any prefix.
    * @param value The attribute value.
    */
   attribute_ref(std::string_view name, std::string_view value) noexcept
-      : m_name(name), m_value(value) {}
+      : m_full_name(name), m_name(local_name_of(name)), m_value(value) {}
 
-  /// Returns the name of the attribute.
+  /// Returns the local (unprefixed) name of the attribute.
   std::string_view name() const noexcept { return m_name; }
+  /// Returns the full qualified name of the attribute, including any prefix.
+  std::string_view full_name() const noexcept { return m_full_name; }
   /// Returns the value of the attribute.
   std::string_view value() const noexcept { return m_value; }
 
  private:
+  static std::string_view local_name_of(std::string_view full) noexcept
+  {
+      const auto colon = full.find(':');
+      return (colon == std::string_view::npos) ? full : full.substr(colon + 1);
+  }
+
+  std::string_view m_full_name;
   std::string_view m_name;
   std::string_view m_value;
 };
