@@ -11,9 +11,13 @@
 #define DF0_XML_ATTRIBUTE_REF_H
 
 #include "safety_policy.h"
-#include <string_view>
+#include <array>
+#include <cstddef>
 #include <optional>
+#include <string_view>
 #include "convert_base.h"
+#include "error_tags.h"
+#include "make_error.h"
 
 namespace df0::xml
 {
@@ -106,10 +110,20 @@ inline bool parse_attribute_at(
 } // namespace detail
 
 /**
- * @brief A non-owning value reference to an XML attribute.
+ * @brief A value reference to an XML attribute.
  *
- * @note Both `name()` and `value()` are views into the underlying source
- *       payload.
+ * Attribute values are normalized by decoding XML entity references
+ * (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`) and numeric character
+ * references (`&#NN;`, `&#xHH;`). When decoding is required the decoded
+ * bytes are stored in a fixed inline buffer owned by this object; no
+ * heap allocation is performed.
+ *
+ * @note `name()` is always a view into the underlying source payload.
+ * @note `value()` returns a view into the source payload when the raw
+ *       value contains no entity references. If the raw value needed
+ *       decoding, the returned view points into an internal buffer owned
+ *       by this `attribute_ref`, so the view is valid only for the
+ *       lifetime of this object.
  * @tparam safety_level The safety policy.
  * @sa attributes_view
  * @sa @ref xml_parsing_example.cpp "XML parsing example"
@@ -118,6 +132,19 @@ template <safety_policy safety_level = default_safety_level>
 class attribute_ref
 {
  public:
+  /**
+   * @brief Maximum size of a normalized (entity-decoded) attribute value.
+   *
+   * When decoding is required, the decoded bytes must fit in an inline
+   * buffer of this size. A decoded value that exceeds this limit is
+   * rejected with `errors::uninterpretable_data{}`.
+   *
+   * @note Attribute values that contain no entity references are
+   *       returned as zero-copy views into the source payload and are
+   *       not subject to this limit.
+   */
+  static constexpr std::size_t max_normalized_value_size = 256;
+
   attribute_ref() = default;
 
   /**
@@ -130,17 +157,38 @@ class attribute_ref
    * `full_name()` is the qualified name.
    *
    * @param name  The qualified attribute name, including any prefix.
-   * @param value The attribute value.
+   * @param value The raw attribute value. XML entity references are
+   *              decoded into an inline buffer.
+   * @throws df0::errors::base with `errors::uninterpretable_data{}`
+   *         attached when the decoded value exceeds
+   *         `max_normalized_value_size` bytes.
    */
-  attribute_ref(std::string_view name, std::string_view value) noexcept
-      : m_full_name(name), m_name(local_name_of(name)), m_value(value) {}
+  attribute_ref(std::string_view name, std::string_view value)
+      : m_full_name(name), m_name(local_name_of(name)), m_raw_value(value)
+  {
+      normalize_value();
+  }
 
   /// Returns the local (unprefixed) name of the attribute.
   std::string_view name() const noexcept { return m_name; }
   /// Returns the full qualified name of the attribute, including any prefix.
   std::string_view full_name() const noexcept { return m_full_name; }
-  /// Returns the value of the attribute.
-  std::string_view value() const noexcept { return m_value; }
+
+  /**
+   * @brief Returns the normalized (entity-decoded) value.
+   *
+   * @note If the raw value contained no entity references, the returned
+   *       view points into the original source payload. Otherwise the
+   *       view points into an internal buffer owned by this
+   *       `attribute_ref`, so the returned view is valid only for the
+   *       lifetime of this object.
+   */
+  std::string_view value() const noexcept
+  {
+      if (m_buffer_len > 0)
+          return std::string_view{m_buffer.data(), m_buffer_len};
+      return m_raw_value;
+  }
 
  private:
   static std::string_view local_name_of(std::string_view full) noexcept
@@ -149,9 +197,153 @@ class attribute_ref
       return (colon == std::string_view::npos) ? full : full.substr(colon + 1);
   }
 
+  static std::size_t encode_utf8_char(char32_t cp, char* out) noexcept
+  {
+      if (cp <= 0x7F)
+      {
+          out[0] = static_cast<char>(cp);
+          return 1;
+      }
+      if (cp <= 0x7FF)
+      {
+          out[0] = static_cast<char>(0xC0 | (cp >> 6));
+          out[1] = static_cast<char>(0x80 | (cp & 0x3F));
+          return 2;
+      }
+      if (cp <= 0xFFFF)
+      {
+          out[0] = static_cast<char>(0xE0 | (cp >> 12));
+          out[1] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+          out[2] = static_cast<char>(0x80 | (cp & 0x3F));
+          return 3;
+      }
+      if (cp <= 0x10FFFF)
+      {
+          out[0] = static_cast<char>(0xF0 | (cp >> 18));
+          out[1] = static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+          out[2] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+          out[3] = static_cast<char>(0x80 | (cp & 0x3F));
+          return 4;
+      }
+      return 0;
+  }
+
+  static std::size_t decode_entity(std::string_view entity, char* out) noexcept
+  {
+      if (entity == "&amp;")  { out[0] = '&';  return 1; }
+      if (entity == "&lt;")   { out[0] = '<';  return 1; }
+      if (entity == "&gt;")   { out[0] = '>';  return 1; }
+      if (entity == "&quot;") { out[0] = '"';  return 1; }
+      if (entity == "&apos;") { out[0] = '\''; return 1; }
+
+      if (entity.size() < 4 || entity[1] != '#')
+          return 0;
+
+      if (entity[2] == 'x' || entity[2] == 'X')
+      {
+          if (entity.size() < 5)
+              return 0;
+          char32_t cp = 0;
+          for (std::size_t i = 3; i + 1 < entity.size(); ++i)
+          {
+              const char c = entity[i];
+              int v;
+              if (c >= '0' && c <= '9') v = c - '0';
+              else if (c >= 'a' && c <= 'f') v = c - 'a' + 10;
+              else if (c >= 'A' && c <= 'F') v = c - 'A' + 10;
+              else return 0;
+              cp = cp * 16 + static_cast<char32_t>(v);
+              if (cp > 0x10FFFF)
+                  return 0;
+          }
+          return encode_utf8_char(cp, out);
+      }
+
+      char32_t cp = 0;
+      for (std::size_t i = 2; i + 1 < entity.size(); ++i)
+      {
+          const char c = entity[i];
+          if (c < '0' || c > '9')
+              return 0;
+          cp = cp * 10 + static_cast<char32_t>(c - '0');
+          if (cp > 0x10FFFF)
+              return 0;
+      }
+      return encode_utf8_char(cp, out);
+  }
+
+  void normalize_value()
+  {
+      if (m_raw_value.find('&') == std::string_view::npos)
+          return;
+
+      std::size_t out_pos = 0;
+      std::size_t pos = 0;
+      const std::size_t size = m_raw_value.size();
+      bool decoded_any = false;
+
+      auto append = [&](char ch) {
+          if (out_pos < m_buffer.size())
+              m_buffer[out_pos] = ch;
+          ++out_pos;
+      };
+
+      while (pos < size)
+      {
+          const char c = m_raw_value[pos];
+
+          if (c != '&')
+          {
+              append(c);
+              ++pos;
+              continue;
+          }
+
+          const std::size_t semi = m_raw_value.find(';', pos + 1);
+          if (semi == std::string_view::npos)
+          {
+              append(c);
+              ++pos;
+              continue;
+          }
+
+          const std::string_view entity =
+              m_raw_value.substr(pos, semi - pos + 1);
+
+          char decoded[4];
+          const std::size_t decoded_len = decode_entity(entity, decoded);
+
+          if (decoded_len == 0)
+          {
+              for (std::size_t i = 0; i < entity.size(); ++i)
+                  append(entity[i]);
+          }
+          else
+          {
+              decoded_any = true;
+              for (std::size_t i = 0; i < decoded_len; ++i)
+                  append(decoded[i]);
+          }
+
+          pos = semi + 1;
+      }
+
+      if (!decoded_any)
+          return;
+
+      DF0_THROW_IF(
+          out_pos > m_buffer.size(),
+          "XML attribute value exceeds max_normalized_value_size",
+          errors::uninterpretable_data{});
+
+      m_buffer_len = out_pos;
+  }
+
   std::string_view m_full_name;
   std::string_view m_name;
-  std::string_view m_value;
+  std::string_view m_raw_value;
+  std::array<char, max_normalized_value_size> m_buffer{};
+  std::size_t m_buffer_len = 0;
 };
 
 /**

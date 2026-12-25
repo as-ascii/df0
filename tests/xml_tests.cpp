@@ -227,6 +227,24 @@ TEST(XmlTests, ConvertAttributeRef)
     EXPECT_TRUE(found);
 }
 
+TEST(XmlTests, AttributeValueEntityDecoding)
+{
+    // Named and numeric character references in attribute values must be
+    // decoded by attribute_ref::value() into the normalized form.
+    std::string xml = "<r a='A&amp;B' n='&#49;' h='&#x41;' />";
+    xml::reader reader(xml);
+    auto root = xml::root_element(reader);
+    std::string a, n, h;
+    for (auto attr : xml::attributes(root)) {
+        if (attr.name() == "a") a = std::string{attr.value()};
+        if (attr.name() == "n") n = std::string{attr.value()};
+        if (attr.name() == "h") h = std::string{attr.value()};
+    }
+    EXPECT_EQ(a, "A&B");
+    EXPECT_EQ(n, "1");
+    EXPECT_EQ(h, "A");
+}
+
 TEST(XmlTests, CDataHandling)
 {
     std::string xml = "<root><![CDATA[<escaped>]]></root>";

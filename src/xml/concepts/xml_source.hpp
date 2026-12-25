@@ -23,28 +23,21 @@ namespace df0::xml::concepts
 /**
  * @brief Concept for a valid XML source.
  *
- * Satisfied by:
- *  - string-like sources convertible to `std::string_view`
- *    (contiguous in-memory XML, such as `std::string` or `const char*`),
- *  - `df0::stream::concepts::contiguous_source`,
- *  - `df0::stream::concepts::seekable_stream_source`,
- *  - `df0::stream::concepts::unseekable_stream_source`.
+ * Satisfied by string-like sources convertible to `std::string_view`
+ * (contiguous in-memory XML, such as `std::string` or `const char*`).
  *
- * This reuses the stream taxonomy from `[API-STREAM-SOURCE-TAXONOMY]`
- * rather than inventing XML-specific byte-source categories.
- *
- * @note Streaming source support in `df0::xml::cursor` is pending; the
- *       current implementation accepts these sources at the concept
- *       boundary but only compiles the string-like path.
+ * @note The broader byte-source taxonomy from
+ *       `[API-STREAM-SOURCE-TAXONOMY]` (`contiguous_source`,
+ *       `seekable_stream_source`, `unseekable_stream_source`) is not
+ *       accepted by `df0::xml::cursor` yet. Stream sources will be
+ *       admitted through a separate `xml_stream_source` concept when
+ *       incremental stream support is implemented.
  *
  * @tparam Source Candidate source type.
  */
 template<typename Source>
 concept xml_source =
-    std::convertible_to<const Source&, std::string_view> ||
-    df0::stream::concepts::contiguous_source<Source> ||
-    df0::stream::concepts::seekable_stream_source<Source> ||
-    df0::stream::concepts::unseekable_stream_source<Source>;
+    std::convertible_to<const Source&, std::string_view>;
 
 } // namespace df0::xml::concepts
 
