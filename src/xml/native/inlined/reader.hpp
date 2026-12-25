@@ -311,14 +311,12 @@ private:
 	bool m_at_end = false;
 	bool m_in_next = false;
 
-	// Compact per-depth open-element record. Offsets and lengths are
-	// stored as 32-bit values so the cursor stays within its
-	// [MEM-STACK-LIMITS] budget. XML documents larger than 4 GiB are
-	// not supported by this stateful reader.
+	// Per-depth open-element record. Offsets and lengths are stored as
+	// std::size_t to avoid narrowing casts and 4 GiB input-size limits.
 	struct open_name
 	{
-		std::uint32_t offset = 0;
-		std::uint32_t length = 0;
+		std::size_t offset = 0;
+		std::size_t length = 0;
 	};
 	std::array<open_name, xml_max_depth> m_open_names{};
 	std::array<bool, xml_max_depth> m_has_child_content{};
@@ -839,8 +837,8 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 				m_has_child_content[m_depth] = true;
 			m_depth++;
 
-			m_open_names[m_depth].offset = static_cast<std::uint32_t>(name_start_in_xml);
-			m_open_names[m_depth].length = static_cast<std::uint32_t>(full_name.size());
+			m_open_names[m_depth].offset = name_start_in_xml;
+			m_open_names[m_depth].length = full_name.size();
 			m_has_child_content[m_depth] = false;
 
 			std::string_view local_name;
@@ -862,6 +860,15 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 
 				while (attr_pos < attributes_slice.size())
 				{
+					while (attr_pos < attributes_slice.size() &&
+					       df0::xml::detail::is_attr_ws(attributes_slice[attr_pos]))
+					{
+						++attr_pos;
+					}
+
+					if (attr_pos >= attributes_slice.size())
+						break;
+
 					std::string_view attr_name;
 					std::string_view attr_value;
 
