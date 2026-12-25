@@ -122,7 +122,7 @@ inline bool is_blank_text(std::string_view s) noexcept
 	return true;
 }
 
-inline std::size_t encode_utf8(char32_t cp, char (&out)[4]) noexcept
+inline std::size_t encode_utf8(char32_t cp, std::array<char, 4>& out) noexcept
 {
 	if (cp <= 0x7F)
 	{
