@@ -180,6 +180,22 @@ TEST(XmlTests, BlanksOption)
     }
 }
 
+TEST(XmlTests, IgnoreBlanksPreservesSoleWhitespaceTextInInlineElement)
+{
+    std::string xml = "<root>Sample<span> </span>comment</root>";
+    xml::reader reader(xml, xml::reader_blanks::ignore);
+
+    EXPECT_EQ(element_text(xml::root_element(reader)), "Sample comment");
+}
+
+TEST(XmlTests, IgnoreBlanksStillSkipsIndentationWhitespace)
+{
+    std::string xml = "<root>\n\t<span>A</span>\n</root>";
+    xml::reader reader(xml, xml::reader_blanks::ignore);
+
+    EXPECT_EQ(element_text(xml::root_element(reader)), "A");
+}
+
 TEST(XmlTests, NodeDepth)
 {
     std::string xml = "<root><level1><level2/></level1></root>";

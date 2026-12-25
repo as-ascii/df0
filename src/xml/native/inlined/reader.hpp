@@ -261,6 +261,7 @@ private:
 		std::uint32_t length = 0;
 	};
 	std::array<open_name, xml_max_depth> m_open_names{};
+	std::array<bool, xml_max_depth> m_has_child_content{};
 
 	bool m_in_text = false;
 	std::size_t m_text_start = 0;
@@ -434,6 +435,8 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 						continue;
 					}
 					m_pos = cend + 3;
+					if (m_depth >= 0)
+						m_has_child_content[m_depth] = true;
 					receiver(xml::comment{m_xml.substr(cstart, cend - cstart), m_depth + 1});
 					return df0::stream::step_result::progress;
 				}
@@ -449,6 +452,8 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 						continue;
 					}
 					m_pos = cend + 3;
+					if (m_depth >= 0)
+						m_has_child_content[m_depth] = true;
 					receiver(xml::cdata{m_xml.substr(cstart, cend - cstart), m_depth + 1});
 					return df0::stream::step_result::progress;
 				}
@@ -460,6 +465,8 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 					continue;
 				}
 				m_pos = dend + 1;
+				if (m_depth >= 0)
+					m_has_child_content[m_depth] = true;
 				receiver(xml::doctype{m_depth + 1});
 				return df0::stream::step_result::progress;
 			}
@@ -478,6 +485,8 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 					nend++;
 				const std::string_view pi_name = m_xml.substr(nstart, nend - nstart);
 				m_pos = pend + 2;
+				if (m_depth >= 0)
+					m_has_child_content[m_depth] = true;
 				if (pi_name == "xml")
 				{
 					receiver(xml::xml_declaration{pi_name, m_depth + 1});
@@ -608,10 +617,13 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 			}
 
 			m_pos = true_end;
+			if (m_depth >= 0)
+				m_has_child_content[m_depth] = true;
 			m_depth++;
 
 			m_open_names[m_depth].offset = static_cast<std::uint32_t>(name_start_in_xml);
 			m_open_names[m_depth].length = static_cast<std::uint32_t>(full_name.size());
+			m_has_child_content[m_depth] = false;
 
 			std::string_view local_name;
 			split_name(full_name, local_name);
@@ -641,16 +653,34 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 			const std::string_view content = m_xml.substr(start, end - start);
 
 			if (m_ignore_blanks && detail::is_blank_text(content))
-				continue;
+			{
+				const bool is_significant_solo_text =
+					m_depth >= 0 &&
+					!m_has_child_content[m_depth] &&
+					m_pos + 1 < m_xml.size() &&
+					m_xml[m_pos + 1] == '/';
+
+				if (!is_significant_solo_text)
+					continue;
+
+				// Preserve whitespace-only text that is the sole content of the
+				// current element; it is meaningful inline content, not indentation.
+			}
 
 			const bool has_entity =
 				content.find('&') != std::string_view::npos;
 
 			if (!has_entity)
 			{
+				if (m_depth >= 0)
+					m_has_child_content[m_depth] = true;
+
 				receiver(xml::text{content, m_depth + 1});
 				return df0::stream::step_result::progress;
 			}
+
+			if (m_depth >= 0)
+				m_has_child_content[m_depth] = true;
 
 			m_in_text = true;
 			m_text_start = start;
