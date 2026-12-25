@@ -190,6 +190,10 @@ inline constexpr std::string_view apos_lit  = "'";
  *       non-copyable/non-movable, because it may own its source while
  *       node/attribute views refer into that source
  *       (`[MEM-COPY-ZERO_DEFAULT]`).
+ * @note This cursor is non-reentrant per
+ *       `[API-STREAM-CURSOR_NON_REENTRANT]`: a call to `next()` from
+ *       inside a receiver callback returns `step_result::error` and
+ *       leaves the cursor state untouched.
  */
 template<
 	concepts::xml_source Source = std::string_view,
@@ -305,11 +309,16 @@ private:
 	std::string_view m_pending_end_full_name;
 
 	bool m_at_end = false;
+	bool m_in_next = false;
 
+	// Compact per-depth open-element record. Offsets and lengths are
+	// stored as 32-bit values so the cursor stays within its
+	// [MEM-STACK-LIMITS] budget. XML documents larger than 4 GiB are
+	// not supported by this stateful reader.
 	struct open_name
 	{
-		std::size_t offset = 0;
-		std::size_t length = 0;
+		std::uint32_t offset = 0;
+		std::uint32_t length = 0;
 	};
 	std::array<open_name, xml_max_depth> m_open_names{};
 	std::array<bool, xml_max_depth> m_has_child_content{};
@@ -830,8 +839,8 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 				m_has_child_content[m_depth] = true;
 			m_depth++;
 
-			m_open_names[m_depth].offset = name_start_in_xml;
-			m_open_names[m_depth].length = full_name.size();
+			m_open_names[m_depth].offset = static_cast<std::uint32_t>(name_start_in_xml);
+			m_open_names[m_depth].length = static_cast<std::uint32_t>(full_name.size());
 			m_has_child_content[m_depth] = false;
 
 			std::string_view local_name;
@@ -973,6 +982,19 @@ template<concepts::xml_source Source, safety_policy safety_level, std::size_t ma
 template<typename Receiver>
 df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next(Receiver&& receiver)
 {
+	// Enforce [API-STREAM-CURSOR_NON_REENTRANT]: a receiver must not call
+	// back into the same cursor while it is being advanced.
+	if (m_in_next)
+		return df0::stream::step_result::error;
+
+	m_in_next = true;
+
+	struct reentrancy_reset
+	{
+		bool& flag;
+		~reentrancy_reset() { flag = false; }
+	} reset{m_in_next};
+
 	if (m_at_end && !m_pending_end)
 		return df0::stream::step_result::done;
 	try
