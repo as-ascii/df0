@@ -17,6 +17,7 @@
 #include "checked.h"
 #include "convert_base.h"
 #include <algorithm>
+#include <concepts>
 #include <cstddef>
 #include <optional>
 #include <ranges>
@@ -117,6 +118,7 @@ find_attribute(const node_ref<safety_level>& node, std::string_view name)
  */
 template<typename T, safety_policy safety_level>
 requires convert::conversion_implementation_exists<T, std::string_view>
+      && (!std::same_as<T, std::string_view>)
 checked<std::optional<T>, safety_level> attribute_value(const node_ref<safety_level>& node, std::string_view name)
 {
     if (auto attr = find_attribute(node, name))

@@ -185,8 +185,9 @@ inline constexpr std::string_view apos_lit  = "'";
  *
  * @tparam Source A source type satisfying
  *         `df0::xml::concepts::xml_source`. String-like sources use
- *         zero-copy views; stream sources are accepted at the concept
- *         boundary but their incremental read path is pending.
+ *         zero-copy views. Broader byte-source taxonomy support
+ *         (`[API-STREAM-SOURCE-TAXONOMY]`) is future work and is not
+ *         yet accepted by the public `xml_source` concept.
  * @tparam safety_level Safety policy used by returned strong types.
  * @tparam max_attribute_size Bounded attribute buffer for future
  *         stream-source support (see `[API-STREAM-CURSOR_NAMING]` and
@@ -208,6 +209,13 @@ inline constexpr std::string_view apos_lit  = "'";
  *       `[API-STREAM-CURSOR_NON_REENTRANT]`: a call to `next()` from
  *       inside a receiver callback returns `step_result::error` and
  *       leaves the cursor state untouched.
+ * @note Known limitations of the current native implementation:
+ *       - Full Unicode XML-name validation is not implemented; any
+ *         byte >= 0x80 is accepted as a name character.
+ *       - CDATA line-ending normalization is not implemented.
+ *       - Full UTF-8 well-formedness validation is not implemented
+ *         beyond NUL-byte rejection in strict mode.
+ *       - UTF-16 input is rejected rather than decoded.
  */
 template<
 	concepts::xml_source Source = std::string_view,
@@ -246,6 +254,14 @@ public:
 		{
 			throw DF0_MAKE_ERROR(
 				"UTF-16 XML is not yet supported by native XML cursor",
+				errors::uninterpretable_data{});
+		}
+
+		if (m_policy == reader_policy::strict &&
+		    m_xml.find('\0') != std::string_view::npos)
+		{
+			throw DF0_MAKE_ERROR(
+				"XML source contains NUL byte",
 				errors::uninterpretable_data{});
 		}
 	}
@@ -353,6 +369,7 @@ private:
 	std::array<bool, xml_max_depth> m_has_child_content{};
 
 	bool m_in_text = false;
+	bool m_text_has_cr = false;
 	std::size_t m_text_start = 0;
 	std::size_t m_text_end = 0;
 	std::size_t m_text_pos = 0;
@@ -421,7 +438,9 @@ bool cursor<Source, safety_level, max_attribute_size>::try_emit_text_chunk(
 	}
 
 	const std::size_t amp = m_xml.find('&', m_text_pos);
-	const std::size_t cr = m_xml.find('\r', m_text_pos);
+	const std::size_t cr = m_text_has_cr
+		? m_xml.find('\r', m_text_pos)
+		: std::string_view::npos;
 
 	const std::size_t amp_pos =
 		(amp == std::string_view::npos || amp >= m_text_end)
@@ -493,7 +512,7 @@ bool cursor<Source, safety_level, max_attribute_size>::try_emit_text_chunk(
 	std::string_view decoded;
 
 	if (entity.size() > 3 && entity[1] == '#' &&
-	    entity[2] != 'x' && entity[2] != 'X')
+	    entity[2] != 'x')
 	{
 		const auto digits = entity.substr(2, entity.size() - 3);
 		char32_t cp = 0;
@@ -538,7 +557,7 @@ bool cursor<Source, safety_level, max_attribute_size>::try_emit_text_chunk(
 	}
 	else if (entity.size() > 4 &&
 	         entity[1] == '#' &&
-	         (entity[2] == 'x' || entity[2] == 'X'))
+	         entity[2] == 'x')
 	{
 		const auto digits = entity.substr(3, entity.size() - 4);
 		char32_t cp = 0;
@@ -672,10 +691,25 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 						malformed();
 						continue;
 					}
+
+					const std::string_view comment_content =
+						m_xml.substr(cstart, cend - cstart);
+
+					// XML 1.0 comment production forbids "--" inside
+					// content and forbids content ending with "-".
+					if (m_policy == reader_policy::strict &&
+					    (comment_content.find("--") != std::string_view::npos ||
+					     (!comment_content.empty() && comment_content.back() == '-')))
+					{
+						throw DF0_MAKE_ERROR(
+							"Invalid XML comment content",
+							errors::uninterpretable_data{});
+					}
+
 					m_pos = cend + 3;
 					if (m_depth >= 0)
 						m_has_child_content[m_depth] = true;
-					receiver(xml::comment{m_xml.substr(cstart, cend - cstart), m_depth + 1});
+					receiver(xml::comment{comment_content, m_depth + 1});
 					return df0::stream::step_result::progress;
 				}
 				// CDATA
@@ -852,22 +886,136 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 					malformed();
 					continue;
 				}
-				std::size_t nstart = m_pos + 2;
-				std::size_t nend = nstart;
-				while (nend < pend && !detail::is_xml_ws(m_xml[nend]))
-					nend++;
-				const std::string_view pi_name = m_xml.substr(nstart, nend - nstart);
+
+				std::size_t target_pos = m_pos + 2;
+				std::string_view pi_name;
+				if (!parse_name_into(target_pos, pi_name))
+				{
+					malformed();
+					continue;
+				}
+
+				// Reserved target "xml" (any ASCII case) must be a valid
+				// XML declaration: exact lowercase spelling, at document
+				// position 0, before any root element, and with a valid
+				// version/encoding/standalone prefix.
+				const bool is_reserved_target =
+					pi_name.size() == 3 &&
+					(pi_name[0] == 'x' || pi_name[0] == 'X') &&
+					(pi_name[1] == 'm' || pi_name[1] == 'M') &&
+					(pi_name[2] == 'l' || pi_name[2] == 'L');
+
+				if (is_reserved_target)
+				{
+					const bool is_exact_xml =
+						pi_name[0] == 'x' &&
+						pi_name[1] == 'm' &&
+						pi_name[2] == 'l';
+
+					if (!is_exact_xml || m_pos != 0 ||
+					    m_root_started || m_root_closed)
+					{
+						if (m_policy == reader_policy::strict)
+						{
+							throw DF0_MAKE_ERROR(
+								"Invalid XML declaration",
+								errors::uninterpretable_data{});
+						}
+
+						m_pos = pend + 2;
+						continue;
+					}
+
+					const std::string_view decl_body =
+						m_xml.substr(target_pos, pend - target_pos);
+
+					bool decl_ok = true;
+					bool has_version = false;
+					bool encoding_seen = false;
+					bool standalone_seen = false;
+					std::size_t body_pos = 0;
+
+					while (body_pos < decl_body.size())
+					{
+						while (body_pos < decl_body.size() &&
+						       detail::is_xml_ws(decl_body[body_pos]))
+						{
+							++body_pos;
+						}
+
+						if (body_pos >= decl_body.size())
+							break;
+
+						std::string_view attr_name;
+						std::string_view attr_value;
+
+						if (!df0::xml::detail::parse_attribute_at(
+								decl_body, body_pos, attr_name, attr_value))
+						{
+							decl_ok = false;
+							break;
+						}
+
+						if (attr_name == "version")
+						{
+							if (has_version || attr_value != "1.0")
+							{
+								decl_ok = false;
+								break;
+							}
+							has_version = true;
+						}
+						else if (attr_name == "encoding")
+						{
+							if (encoding_seen || attr_value != "UTF-8")
+							{
+								decl_ok = false;
+								break;
+							}
+							encoding_seen = true;
+						}
+						else if (attr_name == "standalone")
+						{
+							if (standalone_seen ||
+							    (attr_value != "yes" && attr_value != "no"))
+							{
+								decl_ok = false;
+								break;
+							}
+							standalone_seen = true;
+						}
+						else
+						{
+							decl_ok = false;
+							break;
+						}
+					}
+
+					if (!has_version)
+						decl_ok = false;
+
+					if (!decl_ok)
+					{
+						if (m_policy == reader_policy::strict)
+						{
+							throw DF0_MAKE_ERROR(
+								"Invalid XML declaration",
+								errors::uninterpretable_data{});
+						}
+
+						m_pos = pend + 2;
+						continue;
+					}
+
+					m_pos = pend + 2;
+					receiver(xml::xml_declaration{pi_name, m_depth + 1});
+					return df0::stream::step_result::progress;
+				}
+
 				m_pos = pend + 2;
 				if (m_depth >= 0)
 					m_has_child_content[m_depth] = true;
-				if (pi_name == "xml")
-				{
-					receiver(xml::xml_declaration{pi_name, m_depth + 1});
-				}
-				else
-				{
-					receiver(xml::processing_instruction{pi_name, m_depth + 1});
-				}
+				receiver(xml::processing_instruction{pi_name, m_depth + 1});
 				return df0::stream::step_result::progress;
 			}
 
@@ -1045,6 +1193,12 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 
 			if (m_policy == reader_policy::strict)
 			{
+				// Bounded local name cache so duplicate detection is O(1)
+				// per attribute. Values for preceding attributes are never
+				// reparsed. Names here are views into m_xml, which outlives
+				// this block.
+				constexpr std::size_t max_strict_attributes = 64;
+				std::array<std::string_view, max_strict_attributes> attr_names{};
 				std::size_t attr_pos = 0;
 				std::size_t attr_count = 0;
 				std::size_t prev_end = 0;
@@ -1069,6 +1223,13 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 							errors::uninterpretable_data{});
 					}
 
+					if (attr_count >= max_strict_attributes)
+					{
+						throw DF0_MAKE_ERROR(
+							"Too many XML attributes",
+							errors::uninterpretable_data{});
+					}
+
 					std::string_view attr_name;
 					std::string_view attr_value;
 
@@ -1087,22 +1248,9 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 							errors::uninterpretable_data{});
 					}
 
-					// Duplicate detection over qualified attribute names
-					// without any heap allocation.
-					std::size_t check_pos = 0;
 					for (std::size_t i = 0; i < attr_count; ++i)
 					{
-						std::string_view prev_name;
-						std::string_view prev_value;
-
-						if (!df0::xml::detail::parse_attribute_at(
-								attributes_slice, check_pos,
-								prev_name, prev_value))
-						{
-							break;
-						}
-
-						if (prev_name == attr_name)
+						if (attr_names[i] == attr_name)
 						{
 							throw DF0_MAKE_ERROR(
 								"Duplicate XML attribute",
@@ -1110,6 +1258,7 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 						}
 					}
 
+					attr_names[attr_count] = attr_name;
 					prev_end = attr_pos;
 					++attr_count;
 				}
@@ -1180,6 +1329,7 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 				m_has_child_content[m_depth] = true;
 
 			m_in_text = true;
+			m_text_has_cr = has_cr;
 			m_text_start = start;
 			m_text_end = end;
 			m_text_pos = start;

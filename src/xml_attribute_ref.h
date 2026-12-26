@@ -180,7 +180,8 @@ inline std::size_t decode_entity_ref(std::string_view entity, char* out) noexcep
 	if (entity.size() < 4 || entity[1] != '#')
 		return 0;
 
-	if (entity[2] == 'x' || entity[2] == 'X')
+	// XML hexadecimal references require the lowercase 'x' marker.
+	if (entity[2] == 'x')
 	{
 		if (entity.size() < 5)
 			return 0;
@@ -265,11 +266,11 @@ inline bool validate_attribute_value_references(std::string_view raw) noexcept
  * heap allocation is performed.
  *
  * @note `name()` is always a view into the underlying source payload.
- * @note `value()` returns a view into the source payload when the raw
- *       value contains no entity references. If the raw value needed
- *       decoding, the returned view points into an internal buffer owned
- *       by this `attribute_ref`, so the view is valid only for the
- *       lifetime of this object.
+ * @note `value()` returns a view into the source payload only when the
+ *       raw value required neither entity decoding nor whitespace
+ *       normalization. Otherwise the returned view points into an
+ *       internal buffer owned by this `attribute_ref`, so the view is
+ *       valid only for the lifetime of this object.
  * @tparam safety_level The safety policy.
  * @sa attributes_view
  * @sa @ref xml_parsing_example.cpp "XML parsing example"
@@ -285,9 +286,9 @@ class attribute_ref
    * buffer of this size. A decoded value that exceeds this limit is
    * rejected with `errors::uninterpretable_data{}`.
    *
-   * @note Attribute values that contain no entity references are
-   *       returned as zero-copy views into the source payload and are
-   *       not subject to this limit.
+   * @note Attribute values that require neither entity decoding nor
+   *       whitespace normalization are returned as zero-copy views into
+   *       the source payload and are not subject to this limit.
    */
   static constexpr std::size_t max_normalized_value_size = 256;
 
@@ -304,7 +305,8 @@ class attribute_ref
    *
    * @param name  The qualified attribute name, including any prefix.
    * @param value The raw attribute value. XML entity references are
-   *              decoded into an inline buffer.
+   *              decoded and literal attribute whitespace is normalized
+   *              into an inline buffer when either is required.
    * @throws df0::errors::base with `errors::uninterpretable_data{}`
    *         attached when the decoded value exceeds
    *         `max_normalized_value_size` bytes.
@@ -323,11 +325,11 @@ class attribute_ref
   /**
    * @brief Returns the normalized (entity-decoded) value.
    *
-   * @note If the raw value contained no entity references, the returned
-   *       view points into the original source payload. Otherwise the
-   *       view points into an internal buffer owned by this
-   *       `attribute_ref`, so the returned view is valid only for the
-   *       lifetime of this object.
+   * @note The returned view points into the original source payload only
+   *       when the raw value required neither entity decoding nor
+   *       whitespace normalization. Otherwise the view points into an
+   *       internal buffer owned by this `attribute_ref`, so the view is
+   *       valid only for the lifetime of this object.
    */
   std::string_view value() const noexcept
   {

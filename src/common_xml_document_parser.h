@@ -839,11 +839,15 @@ void common_xml_document_parser<safety_level, auditor_type>::onODFAnnotation(
 	};
 	for (auto node: xml::children(xml_node, auditor()))
 	{
-		if (node.name() == "creator")
+		// Capture the tag name before node_text() advances the single-pass
+		// reader and invalidates `node`.
+		const std::string node_name{node.name()};
+
+		if (node_name == "creator")
 			creator = get_text(node);
-		if (node.name() == "date")
+		else if (node_name == "date")
 			date = get_text(node);
-		if (node.name() == "p")
+		else if (node_name == "p")
 		{
 			if (!content.empty())
 				content += "\n";

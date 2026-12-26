@@ -588,10 +588,14 @@ void parser<safety_level, auditor_type>::readStyles(zip::reader& zipfile, xml_pa
 	{
 		xml::reader<safety_level> xml_reader(content, blanks(), xml::reader_policy::lenient);
 		auto root = xml::root_element(xml_reader);
+		// styles.xml is metadata, not document content: parsing it must not
+		// emit paragraphs, bold/italic markers or other document signals.
+		activeEmittingSignals(false);
 		parseXmlData(
 			xml::children(root, auditor()),
 			mode,
 			&zipfile);
+		activeEmittingSignals(true);
 	}
 	catch (const std::exception& e)
 	{
@@ -868,13 +872,17 @@ attributes::metadata parser<safety_level, auditor_type>::metaData(zip::reader& z
 			};
 			for (auto node: xml::children(xml::root_element(xml_reader), auditor()))
 			{
-				if (node.name() == "creator")
+				// Capture the tag name before get_text(node) advances the
+				// single-pass reader and invalidates `node`.
+				const std::string node_name{node.name()};
+
+				if (node_name == "creator")
 					meta.author = get_text(node);
-				if (node.name() == "created")
+				else if (node_name == "created")
 					meta.creation_date = convert::try_to<std::chrono::sys_seconds>(with::date_format::iso8601{get_text(node)});
-				if (node.name() == "lastModifiedBy")
+				else if (node_name == "lastModifiedBy")
 					meta.last_modified_by = get_text(node);
-				if (node.name() == "modified")
+				else if (node_name == "modified")
 					meta.last_modification_date = convert::try_to<std::chrono::sys_seconds>(with::date_format::iso8601{get_text(node)});
 			}
 		}
@@ -907,9 +915,13 @@ attributes::metadata parser<safety_level, auditor_type>::metaData(zip::reader& z
 			};
 			for (auto node: xml::children(xml::root_element(app_stream), auditor()))
 			{
-				if (node.name() == "Pages")
+				// Capture the tag name before get_text(node) advances the
+				// single-pass reader and invalidates `node`.
+				const std::string node_name{node.name()};
+
+				if (node_name == "Pages")
 					meta.page_count = convert::try_to<int>(get_text(node));
-				if (node.name() == "Words")
+				else if (node_name == "Words")
 					meta.word_count = convert::try_to<int>(get_text(node));
 			}
 		}
