@@ -914,3 +914,170 @@ TEST(XmlCursorTests, DoctypeSystemIdWithGtInQuotes)
     EXPECT_TRUE(saw_done);
     EXPECT_TRUE(cursor.parse_exception() == nullptr);
 }
+
+TEST(XmlCursorTests, StrictAcceptsDoctypeWithInternalSubset)
+{
+    // A DOCTYPE with an internal subset is valid XML. The cursor parses
+    // it structurally, emits `xml::doctype`, and ignores the DTD contents
+    // instead of rejecting the document.
+    std::string xml =
+        "<!DOCTYPE root [ <!ELEMENT root (#PCDATA)> ]><root>text</root>";
+    xml::cursor cursor{xml, xml::reader_blanks::keep, xml::reader_policy::strict};
+
+    event_collector collector;
+    while (true)
+    {
+        auto rc = cursor.next(collector);
+        if (rc == df0::stream::step_result::done)
+            break;
+        ASSERT_EQ(rc, df0::stream::step_result::progress);
+    }
+
+    EXPECT_TRUE(std::any_of(collector.events.begin(), collector.events.end(),
+        [](const auto& e) { return std::holds_alternative<xml::doctype>(e); }));
+    EXPECT_TRUE(std::any_of(collector.events.begin(), collector.events.end(),
+        [](const auto& e) { return std::holds_alternative<xml::begin_element>(e); }));
+    EXPECT_TRUE(cursor.parse_exception() == nullptr);
+}
+
+TEST(XmlCursorTests, DoctypeEntityDeclarationIsNotExpanded)
+{
+    // Custom entities from the internal subset are never resolved: the
+    // cursor decodes only the five predefined entities and numeric
+    // character references, so the unknown reference stays malformed in
+    // strict mode.
+    std::string xml =
+        "<!DOCTYPE root [ <!ENTITY custom \"expanded\"> ]><root>&custom;</root>";
+    xml::cursor cursor{xml, xml::reader_blanks::keep, xml::reader_policy::strict};
+
+    bool saw_error = false;
+    while (true)
+    {
+        auto rc = cursor.next([](auto&&) {});
+        if (rc == df0::stream::step_result::error)
+        {
+            saw_error = true;
+            break;
+        }
+        if (rc == df0::stream::step_result::done)
+            break;
+        ASSERT_EQ(rc, df0::stream::step_result::progress);
+    }
+
+    EXPECT_TRUE(saw_error);
+    EXPECT_TRUE(cursor.parse_exception() != nullptr);
+}
+
+TEST(XmlCursorTests, StrictRejectsMalformedDoctype)
+{
+    // Missing the closing '>' of a DOCTYPE must fail strict validation.
+    std::string xml = "<!DOCTYPE root <root/>";
+    xml::cursor cursor{xml, xml::reader_blanks::keep, xml::reader_policy::strict};
+
+    bool saw_error = false;
+    while (true)
+    {
+        auto rc = cursor.next([](auto&&) {});
+        if (rc == df0::stream::step_result::error)
+        {
+            saw_error = true;
+            break;
+        }
+        if (rc == df0::stream::step_result::done)
+            break;
+        ASSERT_EQ(rc, df0::stream::step_result::progress);
+    }
+
+    EXPECT_TRUE(saw_error);
+    EXPECT_TRUE(cursor.parse_exception() != nullptr);
+}
+
+TEST(XmlCursorTests, StrictRejectsUnknownDeclaration)
+{
+    // Any `<!...>` declaration other than comment, CDATA, or DOCTYPE is
+    // not valid XML outside a DTD.
+    std::string xml = "<!BOGUS foo><root/>";
+    xml::cursor cursor{xml, xml::reader_blanks::keep, xml::reader_policy::strict};
+
+    bool saw_error = false;
+    while (true)
+    {
+        auto rc = cursor.next([](auto&&) {});
+        if (rc == df0::stream::step_result::error)
+        {
+            saw_error = true;
+            break;
+        }
+        if (rc == df0::stream::step_result::done)
+            break;
+        ASSERT_EQ(rc, df0::stream::step_result::progress);
+    }
+
+    EXPECT_TRUE(saw_error);
+    EXPECT_TRUE(cursor.parse_exception() != nullptr);
+}
+
+TEST(XmlCursorTests, LenientSkipsUnknownDeclaration)
+{
+    std::string xml = "<!BOGUS foo><root/>";
+    xml::cursor cursor{xml, xml::reader_blanks::keep, xml::reader_policy::lenient};
+
+    bool saw_done = false;
+    while (true)
+    {
+        auto rc = cursor.next([](auto&&) {});
+        if (rc == df0::stream::step_result::done)
+        {
+            saw_done = true;
+            break;
+        }
+        ASSERT_EQ(rc, df0::stream::step_result::progress);
+    }
+
+    EXPECT_TRUE(saw_done);
+    EXPECT_TRUE(cursor.parse_exception() == nullptr);
+}
+
+TEST(XmlCursorTests, StrictRejectsCdataOutsideDocumentElement)
+{
+    std::string xml = "<![CDATA[top]]><root/>";
+    xml::cursor cursor{xml, xml::reader_blanks::keep, xml::reader_policy::strict};
+
+    bool saw_error = false;
+    while (true)
+    {
+        auto rc = cursor.next([](auto&&) {});
+        if (rc == df0::stream::step_result::error)
+        {
+            saw_error = true;
+            break;
+        }
+        if (rc == df0::stream::step_result::done)
+            break;
+        ASSERT_EQ(rc, df0::stream::step_result::progress);
+    }
+
+    EXPECT_TRUE(saw_error);
+    EXPECT_TRUE(cursor.parse_exception() != nullptr);
+}
+
+TEST(XmlCursorTests, LenientIgnoresCdataOutsideDocumentElement)
+{
+    std::string xml = "<![CDATA[top]]><root/>";
+    xml::cursor cursor{xml, xml::reader_blanks::keep, xml::reader_policy::lenient};
+
+    bool saw_done = false;
+    while (true)
+    {
+        auto rc = cursor.next([](auto&&) {});
+        if (rc == df0::stream::step_result::done)
+        {
+            saw_done = true;
+            break;
+        }
+        ASSERT_EQ(rc, df0::stream::step_result::progress);
+    }
+
+    EXPECT_TRUE(saw_done);
+    EXPECT_TRUE(cursor.parse_exception() == nullptr);
+}

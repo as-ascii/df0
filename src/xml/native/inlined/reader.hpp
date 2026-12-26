@@ -690,15 +690,65 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 						continue;
 					}
 					m_pos = cend + 3;
-					if (m_depth >= 0)
-						m_has_child_content[m_depth] = true;
+
+					if (m_depth < 0)
+					{
+						// CDATA is only legal inside element content.
+						// Outside the document element it is malformed
+						// in strict mode and ignored in lenient mode.
+						if (m_policy == reader_policy::strict)
+						{
+							throw DF0_MAKE_ERROR(
+								"CDATA outside document element",
+								errors::uninterpretable_data{});
+						}
+						continue;
+					}
+
+					m_has_child_content[m_depth] = true;
 					receiver(xml::cdata{m_xml.substr(cstart, cend - cstart), m_depth + 1});
 					return df0::stream::step_result::progress;
 				}
-				// DOCTYPE or other <! ... >
-				// First pass: find the closing '>' while skipping
-				// quoted system IDs such as PUBLIC identifiers.
-				std::size_t dend = m_pos;
+				// DOCTYPE declaration.
+				//
+				// A generic XML parser must accept valid DOCTYPE
+				// declarations. The DTD's internal subset and external
+				// identifiers are parsed structurally and then ignored:
+				// the cursor never resolves custom entities and decodes
+				// only the five predefined entities plus numeric
+				// character references, so a DOCTYPE cannot trigger any
+				// entity expansion.
+				//
+				// Any other `<!...>` declaration is not valid outside a
+				// DTD: rejected in strict mode, skipped in lenient mode.
+				const bool is_doctype =
+					m_pos + 9 <= m_xml.size() &&
+					m_xml.substr(m_pos + 2, 7) == "DOCTYPE";
+
+				if (!is_doctype)
+				{
+					if (m_policy == reader_policy::strict)
+					{
+						throw DF0_MAKE_ERROR(
+							"Unknown XML declaration",
+							errors::uninterpretable_data{});
+					}
+
+					// Lenient: skip the unknown declaration and continue.
+					const std::size_t end = m_xml.find('>', m_pos + 2);
+					if (end == std::string_view::npos)
+					{
+						malformed();
+						continue;
+					}
+					m_pos = end + 1;
+					continue;
+				}
+
+				// First pass: find the end of the DOCTYPE header while
+				// skipping quoted system/public identifiers. A '[' defers
+				// the internal subset to the bracket-aware scan below.
+				std::size_t dend = m_pos + 9;
 				char doctype_quote = 0;
 
 				while (dend < m_xml.size())
@@ -714,7 +764,7 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 					{
 						doctype_quote = c;
 					}
-					else if (c == '>')
+					else if (c == '[' || c == '>')
 					{
 						break;
 					}
@@ -727,46 +777,66 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 					malformed();
 					continue;
 				}
-				if (m_xml.substr(m_pos + 2, 7) == "DOCTYPE")
+
+				if (m_xml[dend] == '[')
 				{
-					const std::size_t bracket = m_xml.find('[', m_pos);
-					if (bracket != std::string_view::npos && bracket < dend)
+					// Internal subset: scan to the matching ']' with
+					// quote and nested-bracket awareness, then require
+					// the declaration to close with '>'.
+					int bracket_depth = 1;
+					char dq = 0;
+					std::size_t i = dend + 1;
+					std::size_t close = std::string_view::npos;
+
+					while (i < m_xml.size())
 					{
-						int bracket_depth = 1;
-						char dq = 0;
-						std::size_t i = bracket + 1;
-						while (i < m_xml.size())
+						const char c = m_xml[i];
+
+						if (dq != 0)
 						{
-							const char c = m_xml[i];
-							if (dq != 0)
-							{
-								if (c == dq)
-									dq = 0;
-							}
-							else if (c == '"' || c == '\'')
-							{
-								dq = c;
-							}
-							else if (c == '[')
-							{
-								++bracket_depth;
-							}
-							else if (c == ']')
-							{
-								--bracket_depth;
-								if (bracket_depth == 0)
-								{
-									const std::size_t close =
-										m_xml.find('>', i + 1);
-									if (close != std::string_view::npos)
-										dend = close;
-									break;
-								}
-							}
-							++i;
+							if (c == dq)
+								dq = 0;
 						}
+						else if (c == '"' || c == '\'')
+						{
+							dq = c;
+						}
+						else if (c == '[')
+						{
+							++bracket_depth;
+						}
+						else if (c == ']')
+						{
+							--bracket_depth;
+
+							if (bracket_depth == 0)
+							{
+								std::size_t after = i + 1;
+								while (after < m_xml.size() &&
+								       detail::is_xml_ws(m_xml[after]))
+									++after;
+
+								if (after >= m_xml.size() ||
+								    m_xml[after] != '>')
+									break;
+
+								close = after;
+								break;
+							}
+						}
+
+						++i;
 					}
+
+					if (close == std::string_view::npos)
+					{
+						malformed();
+						continue;
+					}
+
+					dend = close;
 				}
+
 				m_pos = dend + 1;
 				if (m_depth >= 0)
 					m_has_child_content[m_depth] = true;
