@@ -1013,23 +1013,37 @@ void common_xml_document_parser<safety_level, auditor_type>::extractText(
 	}
 	try
 	{
+		auto parse_root = [&](xml::node_ref<safety_level>& root) -> std::string
+		{
+			bool space_preserve_prev = m_context_stack.top().space_preserve;
+			auto space_attr_result = xml::find_attribute(root, "space");
+			std::string space_attr = space_attr_result ? std::string{space_attr_result->value()} : "";
+			if (!space_attr.empty())
+			{
+				if (space_attr == "preserve")
+					m_context_stack.top().space_preserve = true;
+				else if (space_attr == "default")
+					m_context_stack.top().space_preserve = false;
+			}
+			std::string result = parseXmlData(
+				xml::children(root, auditor()),
+				mode,
+				zipfile);
+			m_context_stack.top().space_preserve = space_preserve_prev;
+			return result;
+		};
+
 		if (mode == FIX_XML)
 		{
 			xml::reader<safety_level> reader(xml_contents, blanks(), xml::reader_policy::lenient);
 			auto root = xml::root_element(reader);
-			text = parseXmlData(
-				xml::children(root, auditor()),
-				mode,
-				zipfile);
+			text = parse_root(root);
 		}
 		else
 		{
 			xml::reader<safety_level> xml_reader(xml_contents, blanks());
 			auto root = xml::root_element(xml_reader);
-			text = parseXmlData(
-				xml::children(root, auditor()),
-				mode,
-				zipfile);
+			text = parse_root(root);
 		}
 	}
 	catch (const std::exception& e)
