@@ -635,7 +635,9 @@ void common_xml_document_parser<safety_level, auditor_type>::onODFOOXMLBold(
 	bool& children_processed, std::string& level_suffix, bool first_on_level)
 {
 	audit::scope audit_scope{auditor(), audit::no_context};
-	m_context_stack.top().is_bold = xml::attribute_value(xml_node, "val").value_or("") != "false";
+	auto val_attr = xml::find_attribute(xml_node, "val");
+	m_context_stack.top().is_bold =
+		(val_attr ? std::string{val_attr->value()} : "") != "false";
 }
 
 template <safety_policy safety_level, typename auditor_type>
@@ -645,7 +647,9 @@ void common_xml_document_parser<safety_level, auditor_type>::onODFOOXMLItalic(
 	bool& children_processed, std::string& level_suffix, bool first_on_level)
 {
 	audit::scope audit_scope{auditor(), audit::no_context};
-	m_context_stack.top().is_italic = xml::attribute_value(xml_node, "val").value_or("") != "false";
+	auto val_attr = xml::find_attribute(xml_node, "val");
+	m_context_stack.top().is_italic =
+		(val_attr ? std::string{val_attr->value()} : "") != "false";
 }
 
 template <safety_policy safety_level, typename auditor_type>
@@ -655,7 +659,9 @@ void common_xml_document_parser<safety_level, auditor_type>::onODFOOXMLUnderline
 	bool& children_processed, std::string& level_suffix, bool first_on_level)
 {
 	audit::scope audit_scope{auditor(), audit::no_context};
-	m_context_stack.top().is_underline = xml::attribute_value(xml_node, "val").value_or("") != "none";
+	auto val_attr = xml::find_attribute(xml_node, "val");
+	m_context_stack.top().is_underline =
+		(val_attr ? std::string{val_attr->value()} : "") != "none";
 }
 
 template <safety_policy safety_level, typename auditor_type>
