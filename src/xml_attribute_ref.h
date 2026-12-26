@@ -11,6 +11,7 @@
 #define DF0_XML_ATTRIBUTE_REF_H
 
 #include "safety_policy.h"
+#include "throw_if.h"
 #include <array>
 #include <cstddef>
 #include <optional>
