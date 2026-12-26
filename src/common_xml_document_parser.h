@@ -725,7 +725,8 @@ void common_xml_document_parser<safety_level, auditor_type>::onODFUrl(
 	bool& children_processed, std::string& level_suffix, bool first_on_level)
 {
 	audit::scope audit_scope{auditor(), audit::no_context};
-	std::string mlink { xml::attribute_value(xml_node, "href").value_or("") };
+	auto href_attr = xml::find_attribute(xml_node, "href");
+	std::string mlink = href_attr ? std::string{href_attr->value()} : "";
 	emit_message_impl(document::link{.url = mlink});
 	std::string text_link = parseXmlChildren(xml_node, mode, zipfile);
 	text += formatUrl(mlink, text_link);
@@ -740,7 +741,8 @@ void common_xml_document_parser<safety_level, auditor_type>::onODFOOXMLListStyle
 	bool& children_processed, std::string& level_suffix, bool first_on_level)
 {
 	audit::scope audit_scope{auditor(), audit::no_context};
-	std::string style_code { xml::attribute_value(xml_node, "name").value_or("") };
+	auto style_code_attr = xml::find_attribute(xml_node, "name");
+	std::string style_code = style_code_attr ? std::string{style_code_attr->value()} : "";
 	if (!style_code.empty())
 	{
 		ListStyleVector list_style(10, common_xml_document_parser<safety_level, auditor_type>::bullet);
@@ -772,7 +774,8 @@ void common_xml_document_parser<safety_level, auditor_type>::onODFOOXMLList(
 	getListDepth()++;
 	std::string header;
 	common_xml_document_parser<safety_level, auditor_type>::odfooxml_list_style list_style = common_xml_document_parser<safety_level, auditor_type>::bullet;
-	std::string style_name { xml::attribute_value(xml_node, "style-name").value_or("") };
+	auto style_name_attr = xml::find_attribute(xml_node, "style-name");
+	std::string style_name = style_name_attr ? std::string{style_name_attr->value()} : "";
 	if (getListDepth() <= 10 && !style_name.empty() && getListStyles().find(style_name) != getListStyles().end())
 		list_style = getListStyles()[style_name].at(getListDepth() - 1);
 	std::string list_type = (list_style == common_xml_document_parser<safety_level, auditor_type>::number ? "decimal" : "disc");
@@ -877,7 +880,8 @@ void common_xml_document_parser<safety_level, auditor_type>::onODFObject(
 	bool& children_processed, std::string& level_suffix, bool first_on_level)
 {
 	audit::scope audit_scope{auditor(), audit::no_context};
-	std::string href = xml::attribute_value(xml_node, "href").value_or("");
+	auto href_attr = xml::find_attribute(xml_node, "href");
+	std::string href = href_attr ? std::string{href_attr->value()} : "";
 	std::string content_fn = std::string{href.substr(0, 2) == "./" ? href.substr(2) : href} + "/content.xml";
 	std::string content;
 	const bool content_read_ok = zipfile->read_all(
@@ -941,7 +945,8 @@ std::string common_xml_document_parser<safety_level, auditor_type>::parseXmlData
 	for (auto node: xml_nodes)
 	{
 		bool space_preserve_prev = m_context_stack.top().space_preserve;
-		std::string space_attr = xml::attribute_value(node, "space").value_or("");
+		auto space_attr_result = xml::find_attribute(node, "space");
+		std::string space_attr = space_attr_result ? std::string{space_attr_result->value()} : "";
 		if (!space_attr.empty())
 		{
 			if (space_attr == "preserve")

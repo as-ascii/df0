@@ -594,7 +594,8 @@ Parse XML using modern C++20 API:
         non_negative<int> id = *xml::attribute_value<int>(product_node, "id");
         // attribute_value() returns checked<std::optional<T>>. Dereferencing (*) throws if the attribute is missing (preventing undefined behavior), unless xml::reader<relaxed> is used
         auto children = xml::children(product_node);
-        auto category = xml::attribute_value(product_node, "category").value_or("General");
+        auto category_attr = xml::find_attribute(product_node, "category");
+        std::string category = category_attr ? std::string{category_attr->value()} : "General";
         if (id == 102) enforce(category == "books", "category"_v = category);
 
         ...
@@ -610,7 +611,8 @@ Parse XML using modern C++20 API:
         auto price_node = std::ranges::find_if(children, [](auto n) { return n.name() == "price"; });
 
         // Convert node text content to double
-        auto currency = xml::attribute_value(*price_node, "currency").value_or("USD");
+        auto currency_attr = xml::find_attribute(*price_node, "currency");
+        std::string currency = currency_attr ? std::string{currency_attr->value()} : "USD";
         double price = convert::to<double>(collect_text(*price_node));
         enforce(currency == "USD", "currency"_v = currency);
 

@@ -72,23 +72,36 @@ attributes_view<safety_level> attributes(const node_ref<safety_level>& node)
 }
 
 /**
- * @brief A convenience helper to find an attribute by name.
+ * @brief Finds an attribute by local name.
+ *
+ * Returns the matching `attribute_ref` by value. The returned object
+ * owns any decoded attribute value storage; no heap allocation occurs.
+ *
  * @tparam safety_level The safety policy to use.
  * @param node The XML node to search within.
- * @param name The name of the attribute to find.
- * @warning This function relies on a single-pass XML reader.
- * @return A checked optional owning the decoded attribute value if found, otherwise std::nullopt.
- * @note The value is returned as an owned `std::string` because the parsed
- *       `attribute_ref` may hold a decoded value in its own temporary inline
- *       buffer; returning a view into that buffer would dangle.
+ * @param name The local name of the attribute to find.
+ * @warning This is an in-memory adapter. It is not the primary streaming
+ *          XML API and cannot be used with future stream sources.
+ * @return A checked optional containing the matching `attribute_ref` if
+ *         found, otherwise `std::nullopt`.
  * @sa @ref xml_parsing_example.cpp "XML parsing example"
  */
 template<safety_policy safety_level>
-checked<std::optional<std::string>, safety_level> attribute_value(const node_ref<safety_level>& node, std::string_view name)
+checked<std::optional<attribute_ref<safety_level>>, safety_level>
+find_attribute(const node_ref<safety_level>& node, std::string_view name)
 {
     auto attrs = attributes<safety_level>(node);
-    if (auto it = std::ranges::find_if(attrs, [name](const auto& attr) { return attr.name() == name; }); it != attrs.end())
-        return std::string{(*it).value()};
+
+    if (auto it = std::ranges::find_if(attrs,
+            [name](const auto& attr)
+            {
+                return attr.name() == name;
+            });
+        it != attrs.end())
+    {
+        return *it;
+    }
+
     return std::nullopt;
 }
 
@@ -106,8 +119,8 @@ template<typename T, safety_policy safety_level>
 requires convert::conversion_implementation_exists<T, std::string_view>
 checked<std::optional<T>, safety_level> attribute_value(const node_ref<safety_level>& node, std::string_view name)
 {
-    if (auto value = attribute_value(node, name))
-        return convert::try_to<T>(std::string_view{*value});
+    if (auto attr = find_attribute(node, name))
+        return convert::try_to<T>(attr->value());
     return std::nullopt;
 }
 

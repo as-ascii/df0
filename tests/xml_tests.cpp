@@ -276,9 +276,9 @@ TEST(XmlTests, PrefixedAttributeLocalName)
         {
             EXPECT_EQ(*xml::attribute_value<int>(node, "id"), 42);
 
-            auto href = xml::attribute_value(node, "href");
-            ASSERT_TRUE(href.has_value());
-            EXPECT_EQ(*href, "http://example.com");
+            auto href_attr = xml::find_attribute(node, "href");
+            ASSERT_TRUE(href_attr.has_value());
+            EXPECT_EQ(href_attr->value(), "http://example.com");
 
             bool found_full_r_id = false;
             for (auto attr : xml::attributes(node))
@@ -649,9 +649,9 @@ TEST(XmlCursorTests, LenientIgnoresTrailingTextAfterRoot)
 
 TEST(XmlTests, AttributeValueOwnsDecodedString)
 {
-    // x="A&amp;B" is decoded into the attribute_ref inline buffer. The
-    // string overload of attribute_value() must return an owned string so
-    // the result stays valid after the reader advances past the element.
+    // x="A&amp;B" is decoded into the attribute_ref inline buffer. Copy the
+    // decoded view into an owning string before the attribute_ref goes out
+    // of scope.
     std::string xml = "<root><item x='A&amp;B'><child>text</child></item></root>";
     xml::reader reader(xml);
 
@@ -659,7 +659,10 @@ TEST(XmlTests, AttributeValueOwnsDecodedString)
     for (auto node : xml::children(xml::root_element(reader)))
     {
         if (node.name() == "item")
-            value = xml::attribute_value(node, "x").value_or("");
+        {
+            auto x_attr = xml::find_attribute(node, "x");
+            value = x_attr ? std::string{x_attr->value()} : "";
+        }
     }
 
     EXPECT_EQ(value, "A&B");
@@ -674,7 +677,10 @@ TEST(XmlTests, AttributeValueOwnsDecodedNumericReference)
     for (auto node : xml::children(xml::root_element(reader)))
     {
         if (node.name() == "item")
-            value = xml::attribute_value(node, "x").value_or("");
+        {
+            auto x_attr = xml::find_attribute(node, "x");
+            value = x_attr ? std::string{x_attr->value()} : "";
+        }
     }
 
     EXPECT_EQ(value, "A");

@@ -309,7 +309,8 @@ void parser<safety_level, auditor_type>::onOOXMLCell(
 		text += "\t";
 	}
 	int expected_col_num = lastOOXMLColNum() + 1;
-	std::string cell_addr_attr { xml::attribute_value(xml_node, "r").value_or("") };
+	auto cell_addr_attr_result = xml::find_attribute(xml_node, "r");
+	std::string cell_addr_attr = cell_addr_attr_result ? std::string{cell_addr_attr_result->value()} : "";
 	bool matched;
 	std::smatch match;
 	static std::mutex cell_addr_rgx_mutex;
@@ -343,7 +344,8 @@ void parser<safety_level, auditor_type>::onOOXMLCell(
 		setLastOOXMLColNum(expected_col_num);
 	}
 	emit_message(document::table_cell{});
-	const auto cell_type = xml::attribute_value(xml_node, "t").value_or("");
+	auto cell_type_attr_result = xml::find_attribute(xml_node, "t");
+	const std::string cell_type = cell_type_attr_result ? std::string{cell_type_attr_result->value()} : "";
 	if (cell_type == "s")
 	{
 		activeEmittingSignals(false);
@@ -400,7 +402,8 @@ void parser<safety_level, auditor_type>::onOOXMLHyperlink(
 	bool& children_processed, std::string& level_suffix, bool first_on_level)
 {
 	audit::scope audit_scope{auditor(), audit::no_context};
-	std::string rid { xml::attribute_value(xml_node, "id").value_or("") };
+	auto rid_attr = xml::find_attribute(xml_node, "id");
+	std::string rid = rid_attr ? std::string{rid_attr->value()} : "";
 	if (getRelationships().count(rid))
 	{
 		const relationship& r = getRelationships()[rid];
@@ -511,8 +514,10 @@ void parser<safety_level, auditor_type>::readOOXMLComments(zip::reader& zipfile,
 				auto id = xml::attribute_value<int>(node, "id");
 				if (!id.has_value())
 					continue;
-				std::string author { xml::attribute_value(node, "author").value_or("") };
-				std::string date { xml::attribute_value(node, "date").value_or("") };
+				auto author_attr = xml::find_attribute(node, "author");
+				std::string author = author_attr ? std::string{author_attr->value()} : "";
+				auto date_attr = xml::find_attribute(node, "date");
+				std::string date = date_attr ? std::string{date_attr->value()} : "";
 				activeEmittingSignals(false);
 				std::string text = parseXmlChildren(node, mode, &zipfile);
 				activeEmittingSignals(true);
@@ -548,8 +553,10 @@ void parser<safety_level, auditor_type>::readOOXMLRelationships(zip::reader& zip
 		{
 			if (node.name() == "Relationship")
 			{
-				std::string id { xml::attribute_value(node, "Id").value_or("") };
-				std::string target { xml::attribute_value(node, "Target").value_or("") };
+				auto id_attr = xml::find_attribute(node, "Id");
+				std::string id = id_attr ? std::string{id_attr->value()} : "";
+				auto target_attr = xml::find_attribute(node, "Target");
+				std::string target = target_attr ? std::string{target_attr->value()} : "";
 				if (id.empty() || target.empty())
 					continue;
 				relationship r{target};
