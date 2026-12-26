@@ -587,8 +587,9 @@ void parser<safety_level, auditor_type>::readStyles(zip::reader& zipfile, xml_pa
 	try
 	{
 		xml::reader<safety_level> xml_reader(content, blanks(), xml::reader_policy::lenient);
+		auto root = xml::root_element(xml_reader);
 		parseXmlData(
-			xml::children(xml_reader, auditor()),
+			xml::children(root, auditor()),
 			mode,
 			&zipfile);
 	}

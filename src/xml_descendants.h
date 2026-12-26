@@ -31,6 +31,9 @@
 namespace df0::xml
 {
 
+template<safety_policy safety_level>
+class nodes_view;
+
 /**
  * @brief A view over all descendants of an XML node (recursive).
  *

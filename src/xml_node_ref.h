@@ -104,6 +104,12 @@ std::optional<T> convert_impl(const node_ref<safety_level>& node, convert::dest_
     return convert::try_to<T>(node.string_value());
 }
 
-}
+} // namespace df0::xml
+
+// Pull in the descendants view definitions so that node_ref::string_value()
+// and convert::to<T>(node_ref) resolve in a translation unit that includes
+// this header directly. Placed at the bottom to break the include cycle with
+// xml_nodes.h (which needs node_ref while this header needs descendants).
+#include "xml_descendants.h"
 
 #endif

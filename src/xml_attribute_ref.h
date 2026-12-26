@@ -112,6 +112,147 @@ inline bool parse_attribute_at(
 	return true;
 }
 
+/**
+ * @brief Checks whether a code point is a legal XML 1.0 `Char`.
+ *
+ * Reference: XML 1.0 Fifth Edition, production [2] `Char`.
+ */
+inline bool is_valid_xml_char(char32_t cp) noexcept
+{
+	return cp == 0x9 || cp == 0xA || cp == 0xD ||
+	       (cp >= 0x20 && cp <= 0xD7FF) ||
+	       (cp >= 0xE000 && cp <= 0xFFFD) ||
+	       (cp >= 0x10000 && cp <= 0x10FFFF);
+}
+
+/**
+ * @brief Encodes a code point as UTF-8 into @p out.
+ *
+ * @return Number of bytes written, or 0 for an unencodable code point.
+ */
+inline std::size_t encode_attr_utf8(char32_t cp, char* out) noexcept
+{
+	if (cp <= 0x7F)
+	{
+		out[0] = static_cast<char>(cp);
+		return 1;
+	}
+	if (cp <= 0x7FF)
+	{
+		out[0] = static_cast<char>(0xC0 | (cp >> 6));
+		out[1] = static_cast<char>(0x80 | (cp & 0x3F));
+		return 2;
+	}
+	if (cp <= 0xFFFF)
+	{
+		out[0] = static_cast<char>(0xE0 | (cp >> 12));
+		out[1] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+		out[2] = static_cast<char>(0x80 | (cp & 0x3F));
+		return 3;
+	}
+	if (cp <= 0x10FFFF)
+	{
+		out[0] = static_cast<char>(0xF0 | (cp >> 18));
+		out[1] = static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+		out[2] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+		out[3] = static_cast<char>(0x80 | (cp & 0x3F));
+		return 4;
+	}
+	return 0;
+}
+
+/**
+ * @brief Decodes one XML entity or character reference.
+ *
+ * @param entity Raw reference text starting with `&` and ending with `;`.
+ * @param out    Destination buffer of at least 4 bytes.
+ * @return Number of bytes written, or 0 if the reference is unknown or
+ *         decodes to an illegal XML character.
+ */
+inline std::size_t decode_entity_ref(std::string_view entity, char* out) noexcept
+{
+	if (entity == "&amp;")  { out[0] = '&';  return 1; }
+	if (entity == "&lt;")   { out[0] = '<';  return 1; }
+	if (entity == "&gt;")   { out[0] = '>';  return 1; }
+	if (entity == "&quot;") { out[0] = '"';  return 1; }
+	if (entity == "&apos;") { out[0] = '\''; return 1; }
+
+	if (entity.size() < 4 || entity[1] != '#')
+		return 0;
+
+	if (entity[2] == 'x' || entity[2] == 'X')
+	{
+		if (entity.size() < 5)
+			return 0;
+		char32_t cp = 0;
+		for (std::size_t i = 3; i + 1 < entity.size(); ++i)
+		{
+			const char c = entity[i];
+			int v;
+			if (c >= '0' && c <= '9') v = c - '0';
+			else if (c >= 'a' && c <= 'f') v = c - 'a' + 10;
+			else if (c >= 'A' && c <= 'F') v = c - 'A' + 10;
+			else return 0;
+			cp = cp * 16 + static_cast<char32_t>(v);
+			if (cp > 0x10FFFF)
+				return 0;
+		}
+		if (!is_valid_xml_char(cp))
+			return 0;
+		return encode_attr_utf8(cp, out);
+	}
+
+	char32_t cp = 0;
+	for (std::size_t i = 2; i + 1 < entity.size(); ++i)
+	{
+		const char c = entity[i];
+		if (c < '0' || c > '9')
+			return 0;
+		cp = cp * 10 + static_cast<char32_t>(c - '0');
+		if (cp > 0x10FFFF)
+			return 0;
+	}
+	if (!is_valid_xml_char(cp))
+		return 0;
+	return encode_attr_utf8(cp, out);
+}
+
+/**
+ * @brief Validates every `&...;` reference in an attribute value.
+ *
+ * Used by the strict reader to reject unknown named entities and
+ * character references that decode to illegal XML characters before a
+ * `begin_element` event is emitted.
+ */
+inline bool validate_attribute_value_references(std::string_view raw) noexcept
+{
+	std::size_t pos = 0;
+	const std::size_t size = raw.size();
+
+	while (pos < size)
+	{
+		if (raw[pos] != '&')
+		{
+			++pos;
+			continue;
+		}
+
+		const std::size_t semi = raw.find(';', pos + 1);
+		if (semi == std::string_view::npos)
+			return false;
+
+		const std::string_view entity = raw.substr(pos, semi - pos + 1);
+
+		char decoded[4];
+		if (decode_entity_ref(entity, decoded) == 0)
+			return false;
+
+		pos = semi + 1;
+	}
+
+	return true;
+}
+
 } // namespace detail
 
 /**
@@ -202,90 +343,21 @@ class attribute_ref
       return (colon == std::string_view::npos) ? full : full.substr(colon + 1);
   }
 
-  static std::size_t encode_utf8_char(char32_t cp, char* out) noexcept
-  {
-      if (cp <= 0x7F)
-      {
-          out[0] = static_cast<char>(cp);
-          return 1;
-      }
-      if (cp <= 0x7FF)
-      {
-          out[0] = static_cast<char>(0xC0 | (cp >> 6));
-          out[1] = static_cast<char>(0x80 | (cp & 0x3F));
-          return 2;
-      }
-      if (cp <= 0xFFFF)
-      {
-          out[0] = static_cast<char>(0xE0 | (cp >> 12));
-          out[1] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-          out[2] = static_cast<char>(0x80 | (cp & 0x3F));
-          return 3;
-      }
-      if (cp <= 0x10FFFF)
-      {
-          out[0] = static_cast<char>(0xF0 | (cp >> 18));
-          out[1] = static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
-          out[2] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-          out[3] = static_cast<char>(0x80 | (cp & 0x3F));
-          return 4;
-      }
-      return 0;
-  }
-
-  static std::size_t decode_entity(std::string_view entity, char* out) noexcept
-  {
-      if (entity == "&amp;")  { out[0] = '&';  return 1; }
-      if (entity == "&lt;")   { out[0] = '<';  return 1; }
-      if (entity == "&gt;")   { out[0] = '>';  return 1; }
-      if (entity == "&quot;") { out[0] = '"';  return 1; }
-      if (entity == "&apos;") { out[0] = '\''; return 1; }
-
-      if (entity.size() < 4 || entity[1] != '#')
-          return 0;
-
-      if (entity[2] == 'x' || entity[2] == 'X')
-      {
-          if (entity.size() < 5)
-              return 0;
-          char32_t cp = 0;
-          for (std::size_t i = 3; i + 1 < entity.size(); ++i)
-          {
-              const char c = entity[i];
-              int v;
-              if (c >= '0' && c <= '9') v = c - '0';
-              else if (c >= 'a' && c <= 'f') v = c - 'a' + 10;
-              else if (c >= 'A' && c <= 'F') v = c - 'A' + 10;
-              else return 0;
-              cp = cp * 16 + static_cast<char32_t>(v);
-              if (cp > 0x10FFFF)
-                  return 0;
-          }
-          return encode_utf8_char(cp, out);
-      }
-
-      char32_t cp = 0;
-      for (std::size_t i = 2; i + 1 < entity.size(); ++i)
-      {
-          const char c = entity[i];
-          if (c < '0' || c > '9')
-              return 0;
-          cp = cp * 10 + static_cast<char32_t>(c - '0');
-          if (cp > 0x10FFFF)
-              return 0;
-      }
-      return encode_utf8_char(cp, out);
-  }
-
   void normalize_value()
   {
-      if (m_raw_value.find('&') == std::string_view::npos)
+      const bool has_entity =
+          m_raw_value.find('&') != std::string_view::npos;
+      const bool has_ws =
+          m_raw_value.find('\t') != std::string_view::npos ||
+          m_raw_value.find('\n') != std::string_view::npos ||
+          m_raw_value.find('\r') != std::string_view::npos;
+
+      if (!has_entity && !has_ws)
           return;
 
       std::size_t out_pos = 0;
       std::size_t pos = 0;
       const std::size_t size = m_raw_value.size();
-      bool decoded_any = false;
 
       auto append = [&](char ch) {
           if (out_pos < m_buffer.size())
@@ -296,6 +368,26 @@ class attribute_ref
       while (pos < size)
       {
           const char c = m_raw_value[pos];
+
+          // XML attribute-value normalization: literal whitespace
+          // (tab, LF, CR, and CRLF) becomes a single space. Character
+          // references such as `&#xA;` are decoded below and are not
+          // re-normalized.
+          if (c == '\r')
+          {
+              append(' ');
+              ++pos;
+              if (pos < size && m_raw_value[pos] == '\n')
+                  ++pos;
+              continue;
+          }
+
+          if (c == '\n' || c == '\t')
+          {
+              append(' ');
+              ++pos;
+              continue;
+          }
 
           if (c != '&')
           {
@@ -321,7 +413,8 @@ class attribute_ref
               m_raw_value.substr(pos, semi - pos + 1);
 
           char decoded[4];
-          const std::size_t decoded_len = decode_entity(entity, decoded);
+          const std::size_t decoded_len =
+              detail::decode_entity_ref(entity, decoded);
 
           if (decoded_len == 0)
           {
@@ -330,16 +423,12 @@ class attribute_ref
           }
           else
           {
-              decoded_any = true;
               for (std::size_t i = 0; i < decoded_len; ++i)
                   append(decoded[i]);
           }
 
           pos = semi + 1;
       }
-
-      if (!decoded_any)
-          return;
 
       DF0_THROW_IF(
           out_pos > m_buffer.size(),

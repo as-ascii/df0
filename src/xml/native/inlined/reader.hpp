@@ -1010,6 +1010,13 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 							errors::uninterpretable_data{});
 					}
 
+					if (!df0::xml::detail::validate_attribute_value_references(attr_value))
+					{
+						throw DF0_MAKE_ERROR(
+							"Malformed XML attribute value reference",
+							errors::uninterpretable_data{});
+					}
+
 					// Duplicate detection over qualified attribute names
 					// without any heap allocation.
 					std::size_t check_pos = 0;

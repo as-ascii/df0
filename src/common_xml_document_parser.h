@@ -1006,16 +1006,18 @@ void common_xml_document_parser<safety_level, auditor_type>::extractText(
 		if (mode == FIX_XML)
 		{
 			xml::reader<safety_level> reader(xml_contents, blanks(), xml::reader_policy::lenient);
+			auto root = xml::root_element(reader);
 			text = parseXmlData(
-				xml::children(reader, auditor()),
+				xml::children(root, auditor()),
 				mode,
 				zipfile);
 		}
 		else
 		{
 			xml::reader<safety_level> xml_reader(xml_contents, blanks());
+			auto root = xml::root_element(xml_reader);
 			text = parseXmlData(
-				xml::children(xml_reader, auditor()),
+				xml::children(root, auditor()),
 				mode,
 				zipfile);
 		}
