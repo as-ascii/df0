@@ -100,7 +100,11 @@ inline bool parse_attribute_at(
 
 	const std::size_t val_start = pos;
 	while (pos < raw.size() && raw[pos] != q)
+	{
+		if (raw[pos] == '<')
+			return false; // XML forbids literal '<' in attribute values
 		pos++;
+	}
 	if (pos >= raw.size())
 		return false;
 	value = raw.substr(val_start, pos - val_start);
@@ -303,9 +307,14 @@ class attribute_ref
           const std::size_t semi = m_raw_value.find(';', pos + 1);
           if (semi == std::string_view::npos)
           {
-              append(c);
-              ++pos;
-              continue;
+              // Copy the remainder once and stop scanning rather than
+              // re-searching for ';' from every subsequent byte.
+              while (pos < size)
+              {
+                  append(m_raw_value[pos]);
+                  ++pos;
+              }
+              break;
           }
 
           const std::string_view entity =

@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <optional>
 #include <ranges>
+#include <string>
 #include <string_view>
 
 /**
@@ -76,15 +77,18 @@ attributes_view<safety_level> attributes(const node_ref<safety_level>& node)
  * @param node The XML node to search within.
  * @param name The name of the attribute to find.
  * @warning This function relies on a single-pass XML reader.
- * @return An std::optional<std::string_view> containing the attribute's value if found, otherwise std::nullopt.
+ * @return A checked optional owning the decoded attribute value if found, otherwise std::nullopt.
+ * @note The value is returned as an owned `std::string` because the parsed
+ *       `attribute_ref` may hold a decoded value in its own temporary inline
+ *       buffer; returning a view into that buffer would dangle.
  * @sa @ref xml_parsing_example.cpp "XML parsing example"
  */
 template<safety_policy safety_level>
-checked<std::optional<std::string_view>, safety_level> attribute_value(const node_ref<safety_level>& node, std::string_view name)
+checked<std::optional<std::string>, safety_level> attribute_value(const node_ref<safety_level>& node, std::string_view name)
 {
     auto attrs = attributes<safety_level>(node);
     if (auto it = std::ranges::find_if(attrs, [name](const auto& attr) { return attr.name() == name; }); it != attrs.end())
-        return (*it).value();
+        return std::string{(*it).value()};
     return std::nullopt;
 }
 
@@ -102,8 +106,8 @@ template<typename T, safety_policy safety_level>
 requires convert::conversion_implementation_exists<T, std::string_view>
 checked<std::optional<T>, safety_level> attribute_value(const node_ref<safety_level>& node, std::string_view name)
 {
-    if (auto sv = attribute_value(node, name))
-        return convert::try_to<T>(*sv);
+    if (auto value = attribute_value(node, name))
+        return convert::try_to<T>(std::string_view{*value});
     return std::nullopt;
 }
 

@@ -343,7 +343,8 @@ void parser<safety_level, auditor_type>::onOOXMLCell(
 		setLastOOXMLColNum(expected_col_num);
 	}
 	emit_message(document::table_cell{});
-	if (xml::attribute_value(xml_node, "t") == "s")
+	const auto cell_type = xml::attribute_value(xml_node, "t").value_or("");
+	if (cell_type == "s")
 	{
 		activeEmittingSignals(false);
 		int shared_string_index = convert::to<int>(parseXmlChildren(xml_node, mode, zipfile));

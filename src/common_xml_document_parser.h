@@ -877,7 +877,7 @@ void common_xml_document_parser<safety_level, auditor_type>::onODFObject(
 	bool& children_processed, std::string& level_suffix, bool first_on_level)
 {
 	audit::scope audit_scope{auditor(), audit::no_context};
-	std::string_view href = xml::attribute_value(xml_node, "href").value_or("");
+	std::string href = xml::attribute_value(xml_node, "href").value_or("");
 	std::string content_fn = std::string{href.substr(0, 2) == "./" ? href.substr(2) : href} + "/content.xml";
 	std::string content;
 	const bool content_read_ok = zipfile->read_all(
@@ -941,7 +941,7 @@ std::string common_xml_document_parser<safety_level, auditor_type>::parseXmlData
 	for (auto node: xml_nodes)
 	{
 		bool space_preserve_prev = m_context_stack.top().space_preserve;
-		std::string_view space_attr = xml::attribute_value(node, "space").value_or("");
+		std::string space_attr = xml::attribute_value(node, "space").value_or("");
 		if (!space_attr.empty())
 		{
 			if (space_attr == "preserve")
@@ -1035,6 +1035,10 @@ void common_xml_document_parser<safety_level, auditor_type>::parseODFMetadata(
 			{
 				for (auto node: xml::children(sub_node, auditor()))
 				{
+					// Capture the tag name before node_text() advances the
+					// single-pass reader and invalidates `node`.
+					const std::string node_name{node.name()};
+
 					auto node_text = [&]{
 						std::string result;
 						for (auto c: xml::descendants(node, auditor()))
@@ -1044,15 +1048,15 @@ void common_xml_document_parser<safety_level, auditor_type>::parseODFMetadata(
 						}
 						return result;
 					};
-					if (node.name() == "initial-creator")
+					if (node_name == "initial-creator")
 						metadata.author = node_text();
-					if (node.name() == "creation-date")
+					if (node_name == "creation-date")
 						metadata.creation_date = convert::try_to<std::chrono::sys_seconds>(with::date_format::iso8601{node_text()});
-					if (node.name() == "creator")
+					if (node_name == "creator")
 						metadata.last_modified_by = node_text();
-					if (node.name() == "date")
+					if (node_name == "date")
 						metadata.last_modification_date = convert::try_to<std::chrono::sys_seconds>(with::date_format::iso8601{node_text()});
-					if (node.name() == "document-statistic")
+					if (node_name == "document-statistic")
 					{
 						metadata.page_count = xml::attribute_value<int>(node, "meta:page-count").unwrap();
 						if (!metadata.page_count)

@@ -122,6 +122,16 @@ inline bool is_blank_text(std::string_view s) noexcept
 	return true;
 }
 
+inline bool is_valid_xml_char(char32_t cp) noexcept
+{
+	return cp == 0x9 ||
+	       cp == 0xA ||
+	       cp == 0xD ||
+	       (cp >= 0x20 && cp <= 0xD7FF) ||
+	       (cp >= 0xE000 && cp <= 0xFFFD) ||
+	       (cp >= 0x10000 && cp <= 0x10FFFF);
+}
+
 inline std::size_t encode_utf8(char32_t cp, std::array<char, 4>& out) noexcept
 {
 	if (cp <= 0x7F)
@@ -165,9 +175,13 @@ inline constexpr std::string_view apos_lit  = "'";
  * @brief Deterministic native forward-only XML cursor.
  *
  * Single-pass, header-only, no hidden allocation. This is the primary
- * stateful XML event emitter and the streaming XML API. The lifetime of
- * any `std::string_view` returned by this cursor is bound to the input
- * payload passed to the constructor.
+ * stateful XML event emitter and the streaming XML API.
+ *
+ * Views passed to `next(receiver)` are valid only until the next call
+ * into the same cursor, as required by `[API-STREAM-PULL_EVENT]`.
+ * Raw source slices may remain stable for the lifetime of the input
+ * payload, but decoded numeric character references point into
+ * cursor-owned fixed storage and must not be retained across calls.
  *
  * @tparam Source A source type satisfying
  *         `df0::xml::concepts::xml_source`. String-like sources use
@@ -217,6 +231,23 @@ public:
 		  m_ignore_blanks(blanks_option == reader_blanks::ignore),
 		  m_policy(parse_policy)
 	{
+		if (m_xml.size() >= 3 &&
+		    static_cast<unsigned char>(m_xml[0]) == 0xEF &&
+		    static_cast<unsigned char>(m_xml[1]) == 0xBB &&
+		    static_cast<unsigned char>(m_xml[2]) == 0xBF)
+		{
+			m_xml.remove_prefix(3);
+		}
+		else if (m_xml.size() >= 2 &&
+		         ((static_cast<unsigned char>(m_xml[0]) == 0xFF &&
+		           static_cast<unsigned char>(m_xml[1]) == 0xFE) ||
+		          (static_cast<unsigned char>(m_xml[0]) == 0xFE &&
+		           static_cast<unsigned char>(m_xml[1]) == 0xFF)))
+		{
+			throw DF0_MAKE_ERROR(
+				"UTF-16 XML is not yet supported by native XML cursor",
+				errors::uninterpretable_data{});
+		}
 	}
 
 	cursor(const cursor&) = delete;
@@ -390,31 +421,65 @@ bool cursor<Source, safety_level, max_attribute_size>::try_emit_text_chunk(
 	}
 
 	const std::size_t amp = m_xml.find('&', m_text_pos);
+	const std::size_t cr = m_xml.find('\r', m_text_pos);
 
-	if (amp == std::string_view::npos || amp >= m_text_end)
+	const std::size_t amp_pos =
+		(amp == std::string_view::npos || amp >= m_text_end)
+			? m_text_end
+			: amp;
+	const std::size_t cr_pos =
+		(cr == std::string_view::npos || cr >= m_text_end)
+			? m_text_end
+			: cr;
+
+	const std::size_t stop = amp_pos < cr_pos ? amp_pos : cr_pos;
+
+	if (stop > m_text_pos)
 	{
 		receiver(xml::text{
-			m_xml.substr(m_text_pos, m_text_end - m_text_pos),
+			m_xml.substr(m_text_pos, stop - m_text_pos),
 			m_depth + 1});
 
+		m_text_pos = stop;
+		return true;
+	}
+
+	if (m_text_pos >= m_text_end)
+	{
 		m_in_text = false;
-		return true;
+		return false;
 	}
 
-	if (amp > m_text_pos)
+	if (m_xml[m_text_pos] == '\r')
 	{
-		receiver(xml::text{
-			m_xml.substr(m_text_pos, amp - m_text_pos),
-			m_depth + 1});
+		// XML 1.0 line-ending normalization: CR and CRLF become LF.
+		receiver(xml::text{"\n", m_depth + 1});
+		++m_text_pos;
 
-		m_text_pos = amp;
+		if (m_text_pos < m_text_end && m_xml[m_text_pos] == '\n')
+			++m_text_pos;
+
 		return true;
 	}
 
-	const std::size_t semi = m_xml.find(';', amp + 1);
+	if (m_xml[m_text_pos] != '&')
+	{
+		// Defensive: no other text boundary is handled here.
+		m_in_text = false;
+		return false;
+	}
+
+	const std::size_t semi = m_xml.find(';', m_text_pos + 1);
 
 	if (semi == std::string_view::npos || semi >= m_text_end)
 	{
+		if (m_policy == reader_policy::strict)
+		{
+			throw DF0_MAKE_ERROR(
+				"Invalid XML character/entity reference",
+				errors::uninterpretable_data{});
+		}
+
 		receiver(xml::text{
 			m_xml.substr(m_text_pos, m_text_end - m_text_pos),
 			m_depth + 1});
@@ -423,7 +488,7 @@ bool cursor<Source, safety_level, max_attribute_size>::try_emit_text_chunk(
 		return true;
 	}
 
-	const std::string_view entity = m_xml.substr(amp, semi - amp + 1);
+	const std::string_view entity = m_xml.substr(m_text_pos, semi - m_text_pos + 1);
 
 	std::string_view decoded;
 
@@ -449,6 +514,9 @@ bool cursor<Source, safety_level, max_attribute_size>::try_emit_text_chunk(
 			}
 		}
 
+		if (valid && !detail::is_valid_xml_char(cp))
+			valid = false;
+
 		if (valid)
 		{
 			const auto len = detail::encode_utf8(cp, m_numeric_ref_buf);
@@ -458,6 +526,13 @@ bool cursor<Source, safety_level, max_attribute_size>::try_emit_text_chunk(
 		}
 		else
 		{
+			if (m_policy == reader_policy::strict)
+			{
+				throw DF0_MAKE_ERROR(
+					"Invalid XML character/entity reference",
+					errors::uninterpretable_data{});
+			}
+
 			decoded = entity;
 		}
 	}
@@ -492,6 +567,9 @@ bool cursor<Source, safety_level, max_attribute_size>::try_emit_text_chunk(
 			}
 		}
 
+		if (valid && !detail::is_valid_xml_char(cp))
+			valid = false;
+
 		if (valid)
 		{
 			const auto len = detail::encode_utf8(cp, m_numeric_ref_buf);
@@ -501,6 +579,13 @@ bool cursor<Source, safety_level, max_attribute_size>::try_emit_text_chunk(
 		}
 		else
 		{
+			if (m_policy == reader_policy::strict)
+			{
+				throw DF0_MAKE_ERROR(
+					"Invalid XML character/entity reference",
+					errors::uninterpretable_data{});
+			}
+
 			decoded = entity;
 		}
 	}
@@ -515,7 +600,16 @@ bool cursor<Source, safety_level, max_attribute_size>::try_emit_text_chunk(
 	else if (entity == "&apos;")
 		decoded = detail::apos_lit;
 	else
+	{
+		if (m_policy == reader_policy::strict)
+		{
+			throw DF0_MAKE_ERROR(
+				"Invalid XML character/entity reference",
+				errors::uninterpretable_data{});
+		}
+
 		decoded = entity; // Unknown entity: preserve the raw source sequence.
+	}
 
 	receiver(xml::text{decoded, m_depth + 1});
 	m_text_pos = semi + 1;
@@ -602,8 +696,33 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 					return df0::stream::step_result::progress;
 				}
 				// DOCTYPE or other <! ... >
-				std::size_t dend = m_xml.find('>', m_pos);
-				if (dend == std::string_view::npos)
+				// First pass: find the closing '>' while skipping
+				// quoted system IDs such as PUBLIC identifiers.
+				std::size_t dend = m_pos;
+				char doctype_quote = 0;
+
+				while (dend < m_xml.size())
+				{
+					const char c = m_xml[dend];
+
+					if (doctype_quote != 0)
+					{
+						if (c == doctype_quote)
+							doctype_quote = 0;
+					}
+					else if (c == '"' || c == '\'')
+					{
+						doctype_quote = c;
+					}
+					else if (c == '>')
+					{
+						break;
+					}
+
+					++dend;
+				}
+
+				if (dend >= m_xml.size())
 				{
 					malformed();
 					continue;
@@ -692,9 +811,9 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 					malformed();
 					continue;
 				}
-				while (pos < m_xml.size() && m_xml[pos] != '>')
-					pos++;
-				if (pos >= m_xml.size())
+				while (pos < m_xml.size() && detail::is_xml_ws(m_xml[pos]))
+					++pos;
+				if (pos >= m_xml.size() || m_xml[pos] != '>')
 				{
 					malformed();
 					continue;
@@ -857,6 +976,8 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 			if (m_policy == reader_policy::strict)
 			{
 				std::size_t attr_pos = 0;
+				std::size_t attr_count = 0;
+				std::size_t prev_end = 0;
 
 				while (attr_pos < attributes_slice.size())
 				{
@@ -869,6 +990,15 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 					if (attr_pos >= attributes_slice.size())
 						break;
 
+					// Whitespace is optional before the first attribute
+					// but mandatory between consecutive attributes.
+					if (attr_count > 0 && attr_pos == prev_end)
+					{
+						throw DF0_MAKE_ERROR(
+							"Whitespace required between XML attributes",
+							errors::uninterpretable_data{});
+					}
+
 					std::string_view attr_name;
 					std::string_view attr_value;
 
@@ -879,6 +1009,32 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 							"Malformed XML attribute syntax",
 							errors::uninterpretable_data{});
 					}
+
+					// Duplicate detection over qualified attribute names
+					// without any heap allocation.
+					std::size_t check_pos = 0;
+					for (std::size_t i = 0; i < attr_count; ++i)
+					{
+						std::string_view prev_name;
+						std::string_view prev_value;
+
+						if (!df0::xml::detail::parse_attribute_at(
+								attributes_slice, check_pos,
+								prev_name, prev_value))
+						{
+							break;
+						}
+
+						if (prev_name == attr_name)
+						{
+							throw DF0_MAKE_ERROR(
+								"Duplicate XML attribute",
+								errors::uninterpretable_data{});
+						}
+					}
+
+					prev_end = attr_pos;
+					++attr_count;
 				}
 			}
 
@@ -931,8 +1087,10 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 
 			const bool has_entity =
 				content.find('&') != std::string_view::npos;
+			const bool has_cr =
+				content.find('\r') != std::string_view::npos;
 
-			if (!has_entity)
+			if (!has_entity && !has_cr)
 			{
 				if (m_depth >= 0)
 					m_has_child_content[m_depth] = true;
@@ -957,6 +1115,13 @@ df0::stream::step_result cursor<Source, safety_level, max_attribute_size>::next_
 	}
 
 	// End of input
+	if (m_policy == reader_policy::strict && !m_root_started)
+	{
+		throw DF0_MAKE_ERROR(
+			"XML document does not contain a document element",
+			errors::uninterpretable_data{});
+	}
+
 	if (!m_at_end && m_depth >= 0)
 	{
 		if (m_policy == reader_policy::lenient)

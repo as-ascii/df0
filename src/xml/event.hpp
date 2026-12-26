@@ -18,8 +18,9 @@ namespace df0::xml
 /**
  * @brief Event emitted when an XML element is opened.
  *
- * @note All `string_view` members point into the underlying source payload.
- *       Their lifetime is bound to the source handed to the cursor.
+ * @note Views are valid only until the next call into the same cursor
+ *       (`[API-STREAM-PULL_EVENT]`). `attributes_raw` is a raw source slice
+ *       and normally remains stable for the lifetime of the input payload.
  */
 struct begin_element
 {
@@ -44,7 +45,11 @@ struct end_element
  *       Predefined XML entities (`&amp;`, `&lt;`, `&gt;`, `&quot;`,
  *       `&apos;`) are decoded and may be delivered as separate events.
  *       Receivers must concatenate consecutive `text` events when a
- *       single logical text value is required.
+ *       single logical text value is required. Line endings in ordinary
+ *       text are normalized (CR and CRLF become LF).
+ * @note Views are valid only until the next call into the same cursor.
+ *       Decoded numeric character references point into fixed,
+ *       cursor-owned storage and must not be retained across calls.
  */
 struct text
 {

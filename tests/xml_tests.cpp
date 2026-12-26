@@ -646,3 +646,265 @@ TEST(XmlCursorTests, LenientIgnoresTrailingTextAfterRoot)
     EXPECT_TRUE(saw_done);
     EXPECT_TRUE(cursor.parse_exception() == nullptr);
 }
+
+TEST(XmlTests, AttributeValueOwnsDecodedString)
+{
+    // x="A&amp;B" is decoded into the attribute_ref inline buffer. The
+    // string overload of attribute_value() must return an owned string so
+    // the result stays valid after the reader advances past the element.
+    std::string xml = "<root><item x='A&amp;B'><child>text</child></item></root>";
+    xml::reader reader(xml);
+
+    std::string value;
+    for (auto node : xml::children(xml::root_element(reader)))
+    {
+        if (node.name() == "item")
+            value = xml::attribute_value(node, "x").value_or("");
+    }
+
+    EXPECT_EQ(value, "A&B");
+}
+
+TEST(XmlTests, AttributeValueOwnsDecodedNumericReference)
+{
+    std::string xml = "<root><item x='&#65;' /></root>";
+    xml::reader reader(xml);
+
+    std::string value;
+    for (auto node : xml::children(xml::root_element(reader)))
+    {
+        if (node.name() == "item")
+            value = xml::attribute_value(node, "x").value_or("");
+    }
+
+    EXPECT_EQ(value, "A");
+}
+
+TEST(XmlCursorTests, StrictRejectsAttributeWithoutSeparator)
+{
+    std::string xml = "<root a=\"1\"b=\"2\"/>";
+    xml::cursor cursor{xml, xml::reader_blanks::keep, xml::reader_policy::strict};
+
+    bool saw_error = false;
+    while (true)
+    {
+        auto rc = cursor.next([](auto&&) {});
+        if (rc == df0::stream::step_result::error)
+        {
+            saw_error = true;
+            break;
+        }
+        if (rc == df0::stream::step_result::done)
+            break;
+        ASSERT_EQ(rc, df0::stream::step_result::progress);
+    }
+
+    EXPECT_TRUE(saw_error);
+    EXPECT_TRUE(cursor.parse_exception() != nullptr);
+}
+
+TEST(XmlCursorTests, StrictRejectsDuplicateAttributes)
+{
+    std::string xml = "<root a=\"1\" a=\"2\"/>";
+    xml::cursor cursor{xml, xml::reader_blanks::keep, xml::reader_policy::strict};
+
+    bool saw_error = false;
+    while (true)
+    {
+        auto rc = cursor.next([](auto&&) {});
+        if (rc == df0::stream::step_result::error)
+        {
+            saw_error = true;
+            break;
+        }
+        if (rc == df0::stream::step_result::done)
+            break;
+        ASSERT_EQ(rc, df0::stream::step_result::progress);
+    }
+
+    EXPECT_TRUE(saw_error);
+    EXPECT_TRUE(cursor.parse_exception() != nullptr);
+}
+
+TEST(XmlCursorTests, StrictRejectsLiteralLessThanInAttributeValue)
+{
+    std::string xml = "<root a=\"1<2\"/>";
+    xml::cursor cursor{xml, xml::reader_blanks::keep, xml::reader_policy::strict};
+
+    bool saw_error = false;
+    while (true)
+    {
+        auto rc = cursor.next([](auto&&) {});
+        if (rc == df0::stream::step_result::error)
+        {
+            saw_error = true;
+            break;
+        }
+        if (rc == df0::stream::step_result::done)
+            break;
+        ASSERT_EQ(rc, df0::stream::step_result::progress);
+    }
+
+    EXPECT_TRUE(saw_error);
+    EXPECT_TRUE(cursor.parse_exception() != nullptr);
+}
+
+TEST(XmlCursorTests, StrictRejectsClosingTagWithTrailingJunk)
+{
+    std::string xml = "<root></root junk>";
+    xml::cursor cursor{xml, xml::reader_blanks::keep, xml::reader_policy::strict};
+
+    bool saw_error = false;
+    while (true)
+    {
+        auto rc = cursor.next([](auto&&) {});
+        if (rc == df0::stream::step_result::error)
+        {
+            saw_error = true;
+            break;
+        }
+        if (rc == df0::stream::step_result::done)
+            break;
+        ASSERT_EQ(rc, df0::stream::step_result::progress);
+    }
+
+    EXPECT_TRUE(saw_error);
+    EXPECT_TRUE(cursor.parse_exception() != nullptr);
+}
+
+TEST(XmlCursorTests, StrictRejectsUnknownEntityReference)
+{
+    std::string xml = "<root>&broken;</root>";
+    xml::cursor cursor{xml, xml::reader_blanks::keep, xml::reader_policy::strict};
+
+    bool saw_error = false;
+    while (true)
+    {
+        auto rc = cursor.next([](auto&&) {});
+        if (rc == df0::stream::step_result::error)
+        {
+            saw_error = true;
+            break;
+        }
+        if (rc == df0::stream::step_result::done)
+            break;
+        ASSERT_EQ(rc, df0::stream::step_result::progress);
+    }
+
+    EXPECT_TRUE(saw_error);
+    EXPECT_TRUE(cursor.parse_exception() != nullptr);
+}
+
+TEST(XmlCursorTests, LenientPreservesUnknownEntityReference)
+{
+    std::string xml = "<root>&broken;</root>";
+    xml::cursor cursor{xml, xml::reader_blanks::keep, xml::reader_policy::lenient};
+
+    std::string collected;
+    while (true)
+    {
+        auto rc = cursor.next([&](auto&& event) {
+            using T = std::decay_t<decltype(event)>;
+            if constexpr (std::is_same_v<T, xml::text>)
+                collected.append(event.content);
+        });
+        if (rc == df0::stream::step_result::done)
+            break;
+        ASSERT_EQ(rc, df0::stream::step_result::progress);
+    }
+
+    EXPECT_EQ(collected, "&broken;");
+}
+
+TEST(XmlCursorTests, StrictRejectsDocumentWithoutRootElement)
+{
+    std::string xml = "   ";
+    xml::cursor cursor{xml, xml::reader_blanks::keep, xml::reader_policy::strict};
+
+    bool saw_error = false;
+    while (true)
+    {
+        auto rc = cursor.next([](auto&&) {});
+        if (rc == df0::stream::step_result::error)
+        {
+            saw_error = true;
+            break;
+        }
+        if (rc == df0::stream::step_result::done)
+            break;
+        ASSERT_EQ(rc, df0::stream::step_result::progress);
+    }
+
+    EXPECT_TRUE(saw_error);
+    EXPECT_TRUE(cursor.parse_exception() != nullptr);
+}
+
+TEST(XmlCursorTests, AcceptsUtf8Bom)
+{
+    std::string xml = "\xEF\xBB\xBF" "<?xml version='1.0'?><root/>";
+    xml::cursor cursor{xml, xml::reader_blanks::keep, xml::reader_policy::strict};
+
+    bool saw_done = false;
+    while (true)
+    {
+        auto rc = cursor.next([](auto&&) {});
+        if (rc == df0::stream::step_result::done)
+        {
+            saw_done = true;
+            break;
+        }
+        ASSERT_EQ(rc, df0::stream::step_result::progress);
+    }
+
+    EXPECT_TRUE(saw_done);
+    EXPECT_TRUE(cursor.parse_exception() == nullptr);
+}
+
+TEST(XmlCursorTests, RejectsUtf16Input)
+{
+    std::string xml = "\xFF\xFE" "<root/>";
+    EXPECT_THROW(xml::cursor{xml, xml::reader_blanks::keep, xml::reader_policy::strict},
+                 df0::errors::base);
+}
+
+TEST(XmlCursorTests, NormalizesLineEndingsInText)
+{
+    std::string xml = "<root>a\r\nb\rc</root>";
+    xml::cursor cursor{xml, xml::reader_blanks::keep};
+
+    std::string collected;
+    while (true)
+    {
+        auto rc = cursor.next([&](auto&& event) {
+            using T = std::decay_t<decltype(event)>;
+            if constexpr (std::is_same_v<T, xml::text>)
+                collected.append(event.content);
+        });
+        if (rc == df0::stream::step_result::done)
+            break;
+        ASSERT_EQ(rc, df0::stream::step_result::progress);
+    }
+
+    EXPECT_EQ(collected, "a\nb\nc");
+}
+
+TEST(XmlCursorTests, DoctypeSystemIdWithGtInQuotes)
+{
+    std::string xml = "<!DOCTYPE root SYSTEM \"a>b\"><root/>";
+    xml::cursor cursor{xml, xml::reader_blanks::keep, xml::reader_policy::strict};
+
+    bool saw_done = false;
+    while (true)
+    {
+        auto rc = cursor.next([](auto&&) {});
+        if (rc == df0::stream::step_result::done)
+        {
+            saw_done = true;
+            break;
+        }
+        ASSERT_EQ(rc, df0::stream::step_result::progress);
+    }
+
+    EXPECT_TRUE(saw_done);
+    EXPECT_TRUE(cursor.parse_exception() == nullptr);
+}

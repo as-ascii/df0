@@ -169,6 +169,13 @@ continuation parser<safety_level, auditor_type>::operator()(
 		auto root = xml::root_element(reader);
 		xml::detail::parse_xml_node_into_messages(
 			auditor(), emit_message, root);
+
+		// Consume the remainder so strict mode rejects trailing text,
+		// a second root, or malformed EOF.
+		while (reader.read_next())
+		{
+		}
+
 		emit_message(document::close_document{});
 	}
 	catch (const std::exception& e)

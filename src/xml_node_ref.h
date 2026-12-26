@@ -26,6 +26,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 
 namespace df0::xml
 {
@@ -95,6 +96,11 @@ template<typename T, safety_policy safety_level>
 requires convert::conversion_implementation_exists<T, std::string_view>
 std::optional<T> convert_impl(const node_ref<safety_level>& node, convert::dest_type_tag<T>) noexcept
 {
+    static_assert(!std::is_same_v<T, std::string_view>,
+        "convert::to<std::string_view>(xml::node_ref) is unsafe: "
+        "the backing string is temporary; use string_value() explicitly "
+        "or iterate text nodes");
+
     return convert::try_to<T>(node.string_value());
 }
 
