@@ -869,7 +869,7 @@ TEST(XmlCursorTests, AcceptsUtf8Bom)
 TEST(XmlCursorTests, RejectsUtf16Input)
 {
     std::string xml = "\xFF\xFE" "<root/>";
-    EXPECT_THROW(xml::cursor{xml, xml::reader_blanks::keep, xml::reader_policy::strict},
+    EXPECT_THROW((xml::cursor{xml, xml::reader_blanks::keep, xml::reader_policy::strict}),
                  df0::errors::base);
 }
 
